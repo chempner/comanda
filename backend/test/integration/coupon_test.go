@@ -288,7 +288,7 @@ func TestCoupon_FailedNotificationIsRetriedLater(t *testing.T) {
 	)
 	failing := service.NewCouponService(h.repos.Client, pluginSvc, NewProductSvc(h.repos), h.repos.Order, h.repos.OrderLine, h.repos.Refund, zap.NewNop())
 	now := time.Now()
-	require.Error(t, failing.Notify(tenantCtx(), c.ID, now))
+	require.NoError(t, failing.Notify(tenantCtx(), c.ID, now), "the pause must be committed")
 	got := h.reload(t, c.ID)
 	require.True(t, got.NotifyPending)
 	require.Equal(t, 1, got.NotifyAttempts)
