@@ -165,13 +165,13 @@ export default function CheckoutClient() {
           {cart.items.length > 0 && error && <p className="text-sm text-red-600">{error}</p>}
           {coupon && couponCents > 0 && (
             <p className="text-sm text-green-700">
-              Gutschein «{coupon.label}»: −{formatChf(couponCents)}, wird beim Bezahlen abgezogen.
+              Gutschein «{coupon.label}»: −{formatChf(couponCents)}
             </p>
           )}
           {cart.items.length > 0 && (
             <div className="py-2">
               <CartTotalSummary
-                productCents={cart.totalCents}
+                productCents={cart.totalCents - couponCents}
                 depositCents={cartDepositCents(cart.items)}
                 itemCount={cart.items.length}
               />
@@ -200,7 +200,11 @@ export default function CheckoutClient() {
                 onClick={handlePay}
                 disabled={loading}
               >
-                {loading ? "Weiterleiten…" : "Mit TWINT bezahlen"}
+                {loading
+                  ? "Weiterleiten…"
+                  : cart.totalCents - couponCents + cartDepositCents(cart.items) === 0
+                    ? "Weiter"
+                    : "Mit TWINT bezahlen"}
               </Button>
             </div>
           ) : (

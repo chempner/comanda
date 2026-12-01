@@ -14,6 +14,7 @@ import (
 	"backend/internal/repository"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 type stubPlugins struct {
@@ -186,7 +187,7 @@ func newHarness(t *testing.T) *harness {
 		payments: &fakePayments{},
 	}
 	plugins := &stubPlugins{secrets: map[string]string{"baseUrl": "https://club.example.ch", "apiKey": "k"}}
-	h.svc = NewService(nil, plugins, h.bookings, h.club, h.orders, h.lines, h.payments)
+	h.svc = NewService(nil, plugins, h.bookings, h.club, h.orders, h.lines, h.payments, zap.NewNop())
 	return h
 }
 
@@ -351,12 +352,12 @@ func TestSendRefundsKeepsTryingUntilTheClubConfirms(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 	h.club.refundsErr = ErrClubUnavailable
-	require.Error(t, h.svc.SendRefunds(context.Background(), now))
+	require.NoError(t, h.svc.SendRefunds(context.Background(), now), "the pause must be committed")
 	require.Equal(t, now.Add(time.Minute), h.bookings.next["bkord1"])
 	require.True(t, h.bookings.rows["bkord1"].RefundPending)
 
 	h.club.refundsErr = fmt.Errorf("%w: status 401", ErrClubRejected)
-	require.Error(t, h.svc.SendRefunds(context.Background(), now))
+	require.NoError(t, h.svc.SendRefunds(context.Background(), now))
 	require.Equal(t, now.Add(24*time.Hour), h.bookings.next["bkord1"], "a rejected request waits for a fixed setup")
 
 	h.club.refundsErr = nil

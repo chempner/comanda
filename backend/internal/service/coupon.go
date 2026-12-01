@@ -408,11 +408,12 @@ func (s *couponService) Notify(ctx context.Context, id string, now time.Time) er
 			zap.String("couponId", c.ID), zap.String("source", c.Source), zap.Error(herr))
 		return done()
 	default:
+		// Recorded, not returned: an error would roll the pause back with the
+		// tenant tx, and the next pass would try again right away.
 		next := now.Add(couponNotifyBackoff(c.NotifyAttempts))
-		if err := s.ec(ctx).Coupon.UpdateOneID(c.ID).AddNotifyAttempts(1).SetNotifyNextAt(next).Exec(ctx); err != nil {
-			return repository.TranslateError(err)
-		}
-		return herr
+		s.logger.Warn("coupon notification failed, retrying later",
+			zap.String("couponId", c.ID), zap.String("source", c.Source), zap.Time("next", next), zap.Error(herr))
+		return repository.TranslateError(s.ec(ctx).Coupon.UpdateOneID(c.ID).AddNotifyAttempts(1).SetNotifyNextAt(next).Exec(ctx))
 	}
 }
 

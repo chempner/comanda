@@ -17,6 +17,8 @@ import (
 	"backend/internal/plugin"
 	"backend/internal/repository"
 	"backend/internal/schema"
+
+	"go.uber.org/zap"
 )
 
 const Key = "club100"
@@ -59,6 +61,7 @@ type service struct {
 	orders     repository.OrderRepository
 	orderLines repository.OrderLineRepository
 	payments   repository.OrderPaymentRepository
+	logger     *zap.Logger
 }
 
 func NewService(
@@ -69,8 +72,9 @@ func NewService(
 	orders repository.OrderRepository,
 	orderLines repository.OrderLineRepository,
 	payments repository.OrderPaymentRepository,
+	logger *zap.Logger,
 ) Service {
-	return &service{appDB: appDB, plugins: plugins, bookings: bookings, club: club, orders: orders, orderLines: orderLines, payments: payments}
+	return &service{appDB: appDB, plugins: plugins, bookings: bookings, club: club, orders: orders, orderLines: orderLines, payments: payments, logger: logger}
 }
 
 func (s *service) credentials(ctx context.Context) (Credentials, error) {
@@ -341,21 +345,20 @@ func (s *service) SendRefunds(ctx context.Context, now time.Time) error {
 		ids = append(ids, b.ID)
 	}
 	_, err = s.club.Refunds(ctx, creds, orders)
+	// A failure is recorded, not returned: an error would roll the pause back
+	// with the tenant tx, and the next pass would try again right away.
 	switch {
 	case err == nil:
 		return s.bookings.RefundSent(ctx, ids)
 	case errors.Is(err, ErrClubRejected):
 		// Sending it again won't help; the error log alerts the team, and a
 		// fixed key or URL picks the refunds up a day later.
-		if ferr := s.bookings.RefundFailed(ctx, ids, now.Add(24*time.Hour)); ferr != nil {
-			return ferr
-		}
-		return err
+		s.logger.Error("club100 rejected refunds, retrying in a day", zap.Int("orders", len(ids)), zap.Error(err))
+		return s.bookings.RefundFailed(ctx, ids, now.Add(24*time.Hour))
 	default:
-		if ferr := s.bookings.RefundFailed(ctx, ids, now.Add(refundBackoff(due[0].RefundAttempts))); ferr != nil {
-			return ferr
-		}
-		return err
+		next := now.Add(refundBackoff(due[0].RefundAttempts))
+		s.logger.Warn("club100 refunds failed, retrying later", zap.Int("orders", len(ids)), zap.Time("next", next), zap.Error(err))
+		return s.bookings.RefundFailed(ctx, ids, next)
 	}
 }
 
