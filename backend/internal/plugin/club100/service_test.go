@@ -45,6 +45,10 @@ func (f *fakeClub) Redeem(_ context.Context, _ Credentials, orderID, _ string, _
 	return Redemption{RedemptionID: "red_1", OrderID: orderID}, f.redeemErr
 }
 
+func (f *fakeClub) CouponChanged(context.Context, Credentials, CouponState) error {
+	return nil
+}
+
 func (f *fakeClub) Refunds(_ context.Context, _ Credentials, orders []OrderRefund) ([]RefundResult, error) {
 	f.refunds = append(f.refunds, orders)
 	return nil, f.refundsErr

@@ -53,6 +53,7 @@ var scopedTypes = map[string]struct{}{
 	ent.TypeOrderLineRedemption:      {},
 	ent.TypeInventoryLedger:          {},
 	ent.TypeClub100Booking:           {},
+	ent.TypeCoupon:                   {},
 	ent.TypeClub100Redemption:        {},
 	ent.TypeSettings:                 {},
 	ent.TypeIdempotency:              {},

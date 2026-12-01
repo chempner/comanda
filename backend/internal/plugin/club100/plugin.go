@@ -77,6 +77,14 @@ func (p *Plugin) OnOrderRefunded(ctx context.Context, order *ent.Order, in plugi
 	return p.rt.svc.OnOrderRefunded(ctx, order, in)
 }
 
+// IssuesCoupons lets the club's system create shop coupons with the key whose
+// hash is the secret "couponKeyHash".
+func (p *Plugin) IssuesCoupons() {}
+
+func (p *Plugin) OnCouponChanged(ctx context.Context, c *ent.Coupon) error {
+	return p.rt.svc.CouponChanged(ctx, c)
+}
+
 const (
 	backgroundInterval = 30 * time.Second
 	// A booked order still unpaid after this long is checked: gone or cancelled
