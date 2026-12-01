@@ -247,12 +247,10 @@ paths:
   /plugins:
     $ref: "paths/plugins.yaml#/collection"
 
-  /plugins/club100/people:
-    $ref: "paths/plugins/club100.yaml#/people"
-  /plugins/club100/remaining/{elvantoPersonId}:
-    $ref: "paths/plugins/club100.yaml#/remaining"
-  /plugins/club100/settings:
-    $ref: "paths/plugins/club100.yaml#/settings"
+  /plugins/club100/redeemable:
+    $ref: "paths/plugins/club100.yaml#/redeemable"
+  /plugins/club100/orders/{orderId}/booking:
+    $ref: "paths/plugins/club100.yaml#/booking"
 
   /plugins/stationqr/presets:
     $ref: "paths/plugins/stationqr.yaml#/presets"
