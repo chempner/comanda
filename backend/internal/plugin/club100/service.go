@@ -10,6 +10,7 @@ import (
 	"backend/internal/database"
 	"backend/internal/generated/ent"
 	"backend/internal/generated/ent/club100booking"
+	"backend/internal/generated/ent/coupon"
 	"backend/internal/generated/ent/order"
 	"backend/internal/generated/ent/orderline"
 	"backend/internal/generated/ent/predicate"
@@ -40,6 +41,8 @@ type Service interface {
 	MarkPaid(ctx context.Context, orderID string) error
 	OnOrderRefunded(ctx context.Context, o *ent.Order, in plugin.RefundedOrder) error
 	Configured(ctx context.Context) (bool, error)
+	// CouponChanged tells the club about a coupon it created.
+	CouponChanged(ctx context.Context, c *ent.Coupon) error
 
 	// ReleaseIfAbandoned gives the credit of a booked order back once the order
 	// is gone or cancelled without being paid.
@@ -84,6 +87,32 @@ func (s *service) Configured(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return creds.configured(), nil
+}
+
+func (s *service) CouponChanged(ctx context.Context, c *ent.Coupon) error {
+	creds, err := s.credentials(ctx)
+	if err != nil {
+		return err
+	}
+	state := CouponState{
+		CouponID:  c.ID,
+		Reference: c.Reference,
+		Status:    string(c.Status),
+		Version:   c.Version,
+		ChangedAt: c.ChangedAt.UTC(),
+		Products:  make([]CouponProduct, 0, len(c.Items)),
+	}
+	if c.Status == coupon.StatusRedeemed && c.OrderID != nil {
+		state.OrderID = *c.OrderID
+	}
+	for _, it := range c.Items {
+		state.Products = append(state.Products, CouponProduct{ProductID: it.ProductID, Quantity: it.Quantity, RefundedQuantity: it.RefundedQuantity})
+	}
+	err = s.club.CouponChanged(ctx, creds, state)
+	if errors.Is(err, ErrClubRejected) {
+		return errors.Join(err, plugin.ErrStopRetry)
+	}
+	return err
 }
 
 func (s *service) Check(ctx context.Context, memberID string, basket []ProductQuantity) (Redeemable, error) {

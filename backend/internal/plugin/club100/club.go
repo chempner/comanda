@@ -99,10 +99,28 @@ type RefundResult struct {
 	Status  string `json:"status"`
 }
 
+// CouponState is a coupon's whole current state, never just the change.
+type CouponState struct {
+	CouponID  string          `json:"coupon_id"`
+	Reference string          `json:"reference"`
+	Status    string          `json:"status"`
+	OrderID   string          `json:"order_id,omitempty"`
+	Products  []CouponProduct `json:"products"`
+	Version   int             `json:"version"`
+	ChangedAt time.Time       `json:"changed_at"`
+}
+
+type CouponProduct struct {
+	ProductID        string `json:"product_id"`
+	Quantity         int    `json:"quantity"`
+	RefundedQuantity int    `json:"refunded_quantity"`
+}
+
 type Club interface {
 	Redeemable(ctx context.Context, cfg Credentials, memberID string, basket []ProductQuantity) (Redeemable, error)
 	Redeem(ctx context.Context, cfg Credentials, orderID, memberID string, products []ProductQuantity) (Redemption, error)
 	Refunds(ctx context.Context, cfg Credentials, orders []OrderRefund) ([]RefundResult, error)
+	CouponChanged(ctx context.Context, cfg Credentials, state CouponState) error
 }
 
 type httpClub struct {
@@ -138,6 +156,13 @@ func (c *httpClub) Refunds(ctx context.Context, cfg Credentials, orders []OrderR
 	}
 	err := c.call(ctx, cfg, http.MethodPut, "refunds", map[string]any{"orders": orders}, backgroundTimeout, &out)
 	return out.Results, err
+}
+
+func (c *httpClub) CouponChanged(ctx context.Context, cfg Credentials, state CouponState) error {
+	var out struct {
+		Result string `json:"result"`
+	}
+	return c.call(ctx, cfg, http.MethodPut, "coupons/"+url.PathEscape(state.CouponID), state, backgroundTimeout, &out)
 }
 
 func (c *httpClub) call(ctx context.Context, cfg Credentials, method, path string, payload any, timeout time.Duration, out any) error {

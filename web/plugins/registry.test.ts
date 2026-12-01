@@ -5,7 +5,11 @@ describe("plugin registry", () => {
   it("registers the club100 plugin with its slots", () => {
     const club100 = getPluginManifest("club100")
     expect(club100?.name).toBe("100 Club")
-    expect(Object.keys(club100?.slots ?? {}).sort()).toEqual(["platform.plugin.config", "pos.gratis.actions"])
+    expect(Object.keys(club100?.slots ?? {}).sort()).toEqual([
+      "admin.settings.section",
+      "platform.plugin.config",
+      "pos.gratis.actions",
+    ])
   })
 
   it("registers the stationqr plugin with its slots", () => {

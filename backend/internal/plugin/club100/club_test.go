@@ -112,3 +112,20 @@ func TestClubNeedsHTTPSAwayFromLocalhost(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https://club.example.ch/apps/100er-club/comanda/redeem", u)
 }
+
+func TestClubCouponChangedSendsTheWholeState(t *testing.T) {
+	club, cfg := clubServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+		require.Equal(t, http.MethodPut, r.Method)
+		require.Equal(t, "/club/comanda/coupons/c7Hq2mPx9sKd", r.URL.Path)
+		require.Equal(t, "redeemed", body["status"])
+		require.Equal(t, "ord1", body["order_id"])
+		require.Equal(t, float64(2), body["version"])
+		require.Len(t, body["products"], 1)
+		reply(w, http.StatusOK, map[string]any{"result": "updated"})
+	})
+	err := club.CouponChanged(context.Background(), cfg, CouponState{
+		CouponID: "c7Hq2mPx9sKd", Reference: "ref", Status: "redeemed", OrderID: "ord1", Version: 2,
+		Products: []CouponProduct{{ProductID: "burger", Quantity: 1}},
+	})
+	require.NoError(t, err)
+}
