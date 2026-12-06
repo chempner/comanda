@@ -197,11 +197,18 @@ Per Type-Assertion vom Core erkannt:
   Dispatch `Enabled(ctx, key)`; ein deaktivierter oder unregistrierter Key wird abgelehnt, nie
   einer Zahlung zugeschrieben. Der Hook feuert bei voller Comp (`gratis_plugin`) **und** bei
   gemischten Körben (cash/card/twint mit `plugin`-Feld). Der Core persistiert `plugin_key` neben
-  `method`, damit «bezahlt via Club100» abfragbar bleibt.
+  `method`, damit «bezahlt via Plugin» abfragbar bleibt.
 
 - **`RefundHook`** — `OnOrderRefunded(ctx, order, in plugin.RefundedOrder) error` gibt zurück, was
   eine Bestellung verbraucht hat, wenn sie storniert oder (teilweise) zurückerstattet wird. Läuft für
-  jeden Plugin-Key auf den Zahlungen der Bestellung; ein Fehler wird geloggt, nicht geworfen.
+  jeden Plugin-Key auf den Zahlungen der Bestellung und für jeden Aussteller ihrer Gutscheine, vor
+  jeder Geldbewegung; ein Fehler bricht die Rückerstattung ab.
+- **`CouponBooker`** — `BookCouponOrder(ctx, coupon, order, units) error` bucht eine Shop-Bestellung,
+  die einen Gutschein des Plugins verwendet, im System dahinter. Ein `*plugin.RefusalError` lehnt die
+  Bestellung mit Status und Code ab (z. B. `409 not_redeemable`, `503 club_unavailable`).
+- **`ConnectionTester`** — `TestConnection(ctx) plugin.ConnectionTestResult` ruft das System dahinter
+  einmal mit den gespeicherten Einstellungen auf; der Plattform-Admin sieht das Ergebnis unter
+  «Verbindung testen».
 - **`Starter`** — `Start(ctx) error` für einen langlaufenden Loop (Muster wie der DomainVerifier).
 
 ---
