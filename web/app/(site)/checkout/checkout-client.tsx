@@ -12,7 +12,7 @@ import { useBestBundleSuggestion } from "@/components/cart/use-best-bundle-sugge
 import { Button } from "@/components/ui/button"
 import { useCart } from "@/contexts/cart-context"
 import { buildSoldOutMap, soldOutErrorForItem, type SoldOutMap, takeSoldOut } from "@/lib/checkout-sold-out"
-import { type ActiveCoupon, couponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
+import { type ActiveCoupon, estimateCouponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
 import { cartDepositCents, formatChf } from "@/lib/utils"
 import { CartItem } from "@/types/cart"
 
@@ -28,7 +28,7 @@ export default function CheckoutClient() {
     setCoupon(loadCoupon())
   }, [])
 
-  const couponCents = couponDiscountCents(cart.items, coupon)
+  const couponCents = estimateCouponDiscountCents(cart.items, coupon)
   const router = useRouter()
 
   // Picked up when the payment step bounces back here after a sold-out result.

@@ -1,11 +1,13 @@
 import type { CartItem } from "@/types/cart"
 
 // The coupon the guest opened from its link, kept for this tab until the order
-// is placed. The server decides what is free; this only shows it.
+// with it is paid. The server decides the real discount; this only estimates it
+// for the basket before the order exists.
 export interface ActiveCoupon {
   code: string
   label: string
-  expiresAt: string
+  percent: number
+  expiresAt: string | null
   items: { productId: string; quantity: number }[]
 }
 
@@ -16,7 +18,7 @@ export function loadCoupon(): ActiveCoupon | null {
     const raw = sessionStorage.getItem(KEY)
     if (!raw) return null
     const coupon = JSON.parse(raw) as ActiveCoupon
-    if (new Date(coupon.expiresAt).getTime() <= Date.now()) {
+    if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() <= Date.now()) {
       sessionStorage.removeItem(KEY)
       return null
     }
@@ -38,10 +40,10 @@ export function clearCoupon() {
   } catch {}
 }
 
-// What the coupon takes off the basket: per product the dearest units, the
-// way the checkout prices them.
-export function couponDiscountCents(items: CartItem[], coupon: ActiveCoupon | null): number {
+// Estimate only: per product the dearest units, the way the server picks them.
+export function estimateCouponDiscountCents(items: CartItem[], coupon: ActiveCoupon | null): number {
   if (!coupon) return 0
+  const percent = coupon.percent ?? 100
   let discount = 0
   for (const { productId, quantity } of coupon.items) {
     let left = quantity
@@ -52,7 +54,7 @@ export function couponDiscountCents(items: CartItem[], coupon: ActiveCoupon | nu
       if (left <= 0) break
       const units = Math.min(item.quantity, left)
       left -= units
-      discount += units * item.totalPriceCents
+      discount += units * Math.round((item.totalPriceCents * percent) / 100)
     }
   }
   return discount

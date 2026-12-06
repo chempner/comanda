@@ -15,8 +15,7 @@ import { Input } from "@/components/ui/input"
 import { isApiError } from "@/lib/api"
 import { formatChf } from "@/lib/utils"
 import type { CartItem } from "@/types/cart"
-import { bookClub100, checkClub100, club100Message, type Club100Redeemable } from "./api"
-import { club100Basket, type Club100Discount, computeClub100Discount } from "./discount"
+import { bookClub100, checkClub100, type Club100Booking, club100Message, type Club100Redeemable } from "./api"
 
 interface Club100ScanDialogProps {
   open: boolean
@@ -24,18 +23,30 @@ interface Club100ScanDialogProps {
   token: string
   orderId: string | undefined
   cartItems: CartItem[]
-  onBooked: (member: Club100Redeemable, discount: Club100Discount) => void
+  onBooked: (booking: Club100Booking) => void
+  onContinueWithout: () => void
 }
+
+type Failed = { code: string | undefined; retry: () => void }
 
 const codeOf = (e: unknown) => (isApiError(e) ? e.code : undefined)
 
 // Scan the member's card (or type what's under the QR code), let the club say
-// what is free, and book it before the cashier takes any money.
-export function Club100ScanDialog({ open, onOpenChange, token, orderId, cartItems, onBooked }: Club100ScanDialogProps) {
+// what is free on the pending order, and book it before any money is taken.
+// The server applies the discount; this only shows what it says.
+export function Club100ScanDialog({
+  open,
+  onOpenChange,
+  token,
+  orderId,
+  cartItems,
+  onBooked,
+  onContinueWithout,
+}: Club100ScanDialogProps) {
   const [manual, setManual] = useState("")
   const [checked, setChecked] = useState<Club100Redeemable | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState<Failed | null>(null)
   const lockedRef = useRef(false)
 
   useEffect(() => {
@@ -43,25 +54,25 @@ export function Club100ScanDialog({ open, onOpenChange, token, orderId, cartItem
     lockedRef.current = false
     setManual("")
     setChecked(null)
-    setError(null)
+    setFailed(null)
   }, [open])
 
   const check = useCallback(
     async (memberId: string) => {
       const id = memberId.trim()
-      if (!id) return
+      if (!id || !orderId) return
       setBusy(true)
-      setError(null)
+      setFailed(null)
       try {
-        setChecked(await checkClub100(token, id, club100Basket(cartItems)))
+        setChecked(await checkClub100(token, id, orderId))
       } catch (e) {
         lockedRef.current = false
-        setError(club100Message(codeOf(e)))
+        setFailed({ code: codeOf(e), retry: () => void check(id) })
       } finally {
         setBusy(false)
       }
     },
-    [token, cartItems]
+    [token, orderId]
   )
 
   const handleScan = useCallback(
@@ -73,30 +84,33 @@ export function Club100ScanDialog({ open, onOpenChange, token, orderId, cartItem
     [check]
   )
 
-  const discount = checked ? computeClub100Discount(cartItems, checked.products) : null
-
-  async function book() {
-    if (!checked || !discount || !orderId) return
+  const book = useCallback(async () => {
+    if (!checked || !orderId) return
     setBusy(true)
-    setError(null)
+    setFailed(null)
     try {
-      await bookClub100(token, orderId, checked.memberId, checked.displayName, checked.products)
-      onBooked(checked, discount)
+      onBooked(await bookClub100(token, orderId, checked.memberId, checked.products))
     } catch (e) {
-      // A decline means the credit changed since the check: ask again.
-      setChecked(null)
-      lockedRef.current = false
-      setError(club100Message(codeOf(e)))
+      const code = codeOf(e)
+      if (code !== "club_unavailable") {
+        // A decline means the credit changed since the check: scan again.
+        setChecked(null)
+        lockedRef.current = false
+      }
+      setFailed({ code, retry: () => void book() })
     } finally {
       setBusy(false)
     }
-  }
+  }, [token, orderId, checked, onBooked])
+
+  const nameOf = (productId: string, fallback?: string) =>
+    cartItems.find((it) => it.product.id === productId)?.product.name ?? fallback ?? productId
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85vh] flex-col">
         <DialogHeader>
-          <DialogTitle>100 Club</DialogTitle>
+          <DialogTitle>100er Club</DialogTitle>
           <DialogDescription>Karte scannen oder die Nummer unter dem QR-Code eintippen.</DialogDescription>
         </DialogHeader>
 
@@ -117,7 +131,7 @@ export function Club100ScanDialog({ open, onOpenChange, token, orderId, cartItem
                 autoComplete="off"
                 disabled={busy}
               />
-              <Button type="submit" variant="outline" disabled={busy || !manual.trim()}>
+              <Button type="submit" variant="outline" disabled={busy || !manual.trim() || !orderId}>
                 Prüfen
               </Button>
             </form>
@@ -127,39 +141,49 @@ export function Club100ScanDialog({ open, onOpenChange, token, orderId, cartItem
         {checked && (
           <div className="space-y-3">
             <p className="text-lg font-semibold">{checked.displayName}</p>
-            {discount ? (
-              <ul className="space-y-1 text-sm">
-                {discount.items.map((item) => (
-                  <li key={item.cartItemId} className="flex justify-between">
-                    <span>
-                      {item.discountedQuantity}× {item.productName}
-                    </span>
-                    <span className="text-green-700">−{formatChf(item.discountedQuantity * item.unitPriceCents)}</span>
-                  </li>
-                ))}
-                <li className="flex justify-between border-t pt-1 font-medium">
-                  <span>Gratis</span>
-                  <span className="text-green-700">−{formatChf(discount.totalDiscountCents)}</span>
+            <ul className="space-y-1 text-sm">
+              {checked.products.map((p) => (
+                <li key={p.productId} className="flex justify-between">
+                  <span>
+                    {p.quantity}× {nameOf(p.productId, p.name)}
+                  </span>
+                  <span className="text-green-700">gratis</span>
                 </li>
-              </ul>
-            ) : (
-              <p className="text-sm text-amber-600">{club100Message("not_redeemable")}</p>
-            )}
+              ))}
+              <li className="flex justify-between border-t pt-1 font-medium">
+                <span>100er Club</span>
+                <span className="text-green-700">−{formatChf(checked.discountCents)}</span>
+              </li>
+              <li className="flex justify-between font-medium">
+                <span>Noch zu bezahlen</span>
+                <span>{formatChf(checked.totalCents)}</span>
+              </li>
+            </ul>
           </div>
         )}
 
-        {error && (
+        {failed && (
           <p role="alert" className="text-sm text-red-600">
-            {error}
+            {club100Message(failed.code)}
           </p>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="flex-wrap gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Abbrechen
           </Button>
-          {checked && (
-            <Button onClick={book} disabled={busy || !discount || !orderId}>
+          {failed && (
+            <Button variant="outline" onClick={onContinueWithout} disabled={busy}>
+              Ohne 100er Club weiter
+            </Button>
+          )}
+          {failed?.code === "club_unavailable" && (
+            <Button onClick={failed.retry} disabled={busy}>
+              Nochmals versuchen
+            </Button>
+          )}
+          {checked && failed?.code !== "club_unavailable" && (
+            <Button onClick={book} disabled={busy || !orderId}>
               Gratis buchen
             </Button>
           )}

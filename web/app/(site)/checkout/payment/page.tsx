@@ -6,7 +6,7 @@ import { AuthNudgeBanner } from "@/components/auth/auth-nudge"
 import { CheckoutClient } from "@/components/payment/checkout-client"
 import { useAuth } from "@/contexts/auth-context"
 import { useCart } from "@/contexts/cart-context"
-import { couponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
+import { estimateCouponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
 import { cartDepositCents } from "@/lib/utils"
 
 export default function PaymentPage() {
@@ -18,7 +18,9 @@ export default function PaymentPage() {
   const [free, setFree] = useState(false)
 
   useEffect(() => {
-    setFree(cart.totalCents - couponDiscountCents(cart.items, loadCoupon()) + cartDepositCents(cart.items) === 0)
+    setFree(
+      cart.totalCents - estimateCouponDiscountCents(cart.items, loadCoupon()) + cartDepositCents(cart.items) === 0
+    )
   }, [cart])
 
   useEffect(() => {

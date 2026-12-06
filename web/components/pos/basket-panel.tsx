@@ -156,17 +156,15 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
   } | null>(null)
   const [showGratisDialog, setShowGratisDialog] = useState(false)
   const [pluginDiscount, setPluginDiscount] = useState<PluginDiscount | null>(null)
+  // The pending order's total as the server last reported it (after a plugin
+  // booked or removed a discount). It wins over the basket's own sum.
+  const [serverTotalCents, setServerTotalCents] = useState<number | null>(null)
+  const [removingDiscount, setRemovingDiscount] = useState(false)
   const originalTotal = cart.totalCents
-  const discountAmount = pluginDiscount?.amountCents ?? 0
-  const total = originalTotal - discountAmount
-  const pluginPayment: PluginPayment | undefined = useMemo(
-    () => (pluginDiscount ? { key: pluginDiscount.pluginKey, data: pluginDiscount.paymentData } : undefined),
-    [pluginDiscount]
-  )
   // Deposit is never discounted (refunded on return, not revenue). Real tenders
   // collect it; gratis comps stay product-only.
   const depositCents = cartDepositCents(cart.items)
-  const payableTotal = total + depositCents
+  const payableTotal = serverTotalCents ?? originalTotal + depositCents
   const receivedCents = useMemo(() => Math.round((parseFloat(received || "0") || 0) * 100), [received])
   const changeCents = Math.max(0, receivedCents - payableTotal)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -227,8 +225,8 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     return Array.from(totals.values()).sort((a, b) => a.name.localeCompare(b.name))
   }, [cart.items, resolveBundleSelections])
   const buildPrintItems = useCallback(
-    (includeDeposit = true): NonNullable<Receipt["items"]> => {
-      return cart.items.map((it) => {
+    (includeDeposit = true, discount: PluginDiscount | null = pluginDiscount): NonNullable<Receipt["items"]> => {
+      const lines: NonNullable<Receipt["items"]> = cart.items.map((it) => {
         const cfg: Array<{ slot: string; choice: string }> = []
         if (it.product.type === "bundle" && it.configuration && it.product.bundle?.slots) {
           for (const [slotId, productId] of Object.entries(it.configuration)) {
@@ -253,8 +251,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
           configuration: cfg.length ? cfg : undefined,
         }
       })
+      if (discount && discount.discountCents > 0) {
+        lines.push({ title: discount.label, quantity: 1, unitPriceCents: -discount.discountCents })
+      }
+      return lines
     },
-    [cart.items]
+    [cart.items, pluginDiscount]
   )
   const generatePickupQr = useCallback((order: QueuedOrder) => {
     if (order.serverQrPayload) return order.serverQrPayload
@@ -294,6 +296,7 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
       setTender(null)
       setEditingItem(null)
       setPluginDiscount(null)
+      setServerTotalCents(null)
       setCheckoutInFlight(false)
       setCheckoutOrderId(undefined)
     }
@@ -312,6 +315,7 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
   const cartItemsKey = useMemo(() => cart.items.map((i) => `${i.id}:${i.quantity}`).join(","), [cart.items])
   useEffect(() => {
     setPluginDiscount(null)
+    setServerTotalCents(null)
     setSoldOut(new Map())
   }, [cartItemsKey])
 
@@ -389,12 +393,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
 
           const queued = submitOrder(
             itemsBody,
-            originalTotal,
+            payableTotal,
             "card",
             { items: printItems, pickupQr: null },
             undefined,
             hasCardMeta ? cardMeta : undefined,
-            pluginPayment,
+            undefined,
             takeCheckoutOrder()
           )
           setCardProcessing(false)
@@ -421,7 +425,6 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
           }
 
           clearCart()
-          setPluginDiscount(null)
         } else {
           setCardProcessing(false)
           setCardSuccess(false)
@@ -436,8 +439,6 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     window.addEventListener("comanda:sumup:result", onSumup as EventListener)
     return () => window.removeEventListener("comanda:sumup:result", onSumup as EventListener)
   }, [
-    total,
-    originalTotal,
     showCard,
     cardRef,
     clearCart,
@@ -448,7 +449,6 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     cart.items,
     submitOrder,
     canPrint,
-    pluginPayment,
     payableTotal,
     depositCents,
   ])
@@ -483,15 +483,20 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     checkoutOrderRef.current = null
     setCheckoutInFlight(false)
     setCheckoutOrderId(undefined)
+    setPluginDiscount(null)
+    setServerTotalCents(null)
     return o ?? undefined
   }, [])
 
   // No-op once a tender has consumed the order, so abandon paths can call it freely.
+  // A plugin booking on a discarded order is released by the server.
   const discardCheckoutOrder = useCallback(() => {
     const o = checkoutOrderRef.current
     checkoutOrderRef.current = null
     setCheckoutInFlight(false)
     setCheckoutOrderId(undefined)
+    setPluginDiscount(null)
+    setServerTotalCents(null)
     if (o) void discardOrder(o.serverId)
   }, [discardOrder])
 
@@ -535,12 +540,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
 
     const queued = submitOrder(
       items,
-      originalTotal,
+      payableTotal,
       "cash",
       { items: printItems, pickupQr: null },
       undefined,
       undefined,
-      pluginPayment,
+      undefined,
       takeCheckoutOrder()
     )
     if (shouldPrint && canPrint && queued) {
@@ -560,15 +565,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     }
 
     clearCart()
-    setPluginDiscount(null)
     setShowCheckout(false)
     setTender(null)
     setBusy(false)
   }, [
     busy,
     cart.items,
-    originalTotal,
-    total,
     payableTotal,
     depositCents,
     canPrint,
@@ -579,7 +581,6 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     clearCart,
     buildPrintItems,
     submitOrder,
-    pluginPayment,
   ])
 
   const startTwintPayment = useCallback(async () => {
@@ -593,12 +594,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
 
     const queued = submitOrder(
       items,
-      originalTotal,
+      payableTotal,
       "twint",
       { items: printItems, pickupQr: null },
       undefined,
       undefined,
-      pluginPayment,
+      undefined,
       takeCheckoutOrder()
     )
     if (shouldPrint && canPrint && queued) {
@@ -618,7 +619,6 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     }
 
     clearCart()
-    setPluginDiscount(null)
     setShowCheckout(false)
     setTender(null)
     setBusy(false)
@@ -629,10 +629,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     cart.items,
     computeJetonTotals,
     buildPrintItems,
-    originalTotal,
+    payableTotal,
+    depositCents,
+    canPrint,
+    shouldPrint,
     clearCart,
     submitOrder,
-    pluginPayment,
   ])
 
   const startCardPayment = useCallback(() => {
@@ -718,13 +720,18 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
   }
 
   const completeGratisPayment = useCallback(
-    // amountCents defaults to the rendered total; a discount applied in the same
-    // tick must pass its own remainder, as `total` is still the pre-discount one.
-    (paymentMethod: PosPaymentMethod, gratisInfo?: GratisInfo, plugin?: PluginPayment, amountCents = total) => {
+    // A discount applied in the same tick is passed in, as state still holds
+    // the previous one.
+    (
+      paymentMethod: PosPaymentMethod,
+      gratisInfo?: GratisInfo,
+      amountCents = originalTotal,
+      discount: PluginDiscount | null = null
+    ) => {
       const items = buildOrderItems(cart.items)
       // Gratis comps stay product-only, so don't print a Depot line the flow
       // never collects.
-      const printItems = buildPrintItems(false)
+      const printItems = buildPrintItems(false, discount)
       const jetons = computeJetonTotals()
 
       const queued = submitOrder(
@@ -734,7 +741,7 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
         { items: printItems, pickupQr: null },
         gratisInfo,
         undefined,
-        plugin,
+        undefined,
         takeCheckoutOrder()
       )
       if (shouldPrint && canPrint && queued) {
@@ -758,13 +765,12 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
       }
 
       clearCart()
-      setPluginDiscount(null)
       setShowCheckout(false)
       setTender(null)
     },
     [
       cart.items,
-      total,
+      originalTotal,
       jetonMode,
       shouldPrint,
       canPrint,
@@ -789,29 +795,41 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
     [completeGratisPayment]
   )
 
-  // A plugin discount is picked inside the Gratis dialog, on top of the pending
-  // order the checkout already holds: it either comps the basket outright or
-  // leaves a remainder that still needs a tender.
+  // A plugin books its discount on the pending order the checkout already holds.
+  // If nothing is left to pay, the order is settled right away; otherwise the
+  // tender grid opens with the server's total. Null returns without a discount.
   const handlePluginDiscount = useCallback(
     (discount: PluginDiscount | null) => {
-      setPluginDiscount(discount)
       setShowGratisDialog(false)
-      const remaining = Math.max(0, originalTotal - (discount?.amountCents ?? 0))
-      if (discount && remaining === 0) {
-        completeGratisPayment(
-          "gratis_plugin",
-          undefined,
-          { key: discount.pluginKey, data: discount.paymentData },
-          remaining
-        )
-        return
+      if (discount) {
+        setPluginDiscount(discount)
+        setServerTotalCents(discount.totalCents)
+        if (discount.totalCents === 0) {
+          completeGratisPayment("gratis_plugin", undefined, 0, discount)
+          return
+        }
       }
       setTender(null)
       setReceived("")
       setShowCheckout(true)
     },
-    [originalTotal, completeGratisPayment]
+    [completeGratisPayment]
   )
+
+  const removePluginDiscount = useCallback(async () => {
+    if (!pluginDiscount || removingDiscount) return
+    setRemovingDiscount(true)
+    setError(null)
+    try {
+      const fullTotal = await pluginDiscount.remove()
+      setPluginDiscount(null)
+      setServerTotalCents(fullTotal)
+    } catch {
+      setError(`${pluginDiscount.label} liess sich nicht entfernen. Bitte nochmals versuchen.`)
+    } finally {
+      setRemovingDiscount(false)
+    }
+  }, [pluginDiscount, removingDiscount])
 
   // Create the pending order online before any tender, so stock is held and a
   // sold-out shows at the counter (no payment taken) instead of failing at sync.
@@ -934,34 +952,24 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
           )}
         </div>
         <div className="border-border flex flex-col gap-3 border-t p-4">
-          {pluginDiscount && (
-            <div className="flex items-center justify-between rounded-xl bg-green-100 px-3 py-2 dark:bg-green-950/30">
-              <div className="flex flex-col">
-                <span className="text-sm font-medium text-green-700 dark:text-green-400">{pluginDiscount.label}</span>
-                <span className="text-xs text-green-600 dark:text-green-500">
-                  −{formatChf(pluginDiscount.amountCents)}
-                </span>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setPluginDiscount(null)}
-                className="h-7 px-2 text-xs text-red-500 hover:text-green-900 dark:text-green-400"
-              >
-                Entfernen
-              </Button>
-            </div>
-          )}
-          {depositCents > 0 && (
+          {(depositCents > 0 || pluginDiscount) && (
             <div className="text-muted-foreground flex flex-col gap-1 pb-1 text-sm">
               <div className="flex items-center justify-between">
                 <span>Zwischensumme</span>
-                <span>{formatChf(total)}</span>
+                <span>{formatChf(originalTotal)}</span>
               </div>
-              <div className="flex items-center justify-between">
-                <span>Depot</span>
-                <span>{formatChf(depositCents)}</span>
-              </div>
+              {depositCents > 0 && (
+                <div className="flex items-center justify-between">
+                  <span>Depot</span>
+                  <span>{formatChf(depositCents)}</span>
+                </div>
+              )}
+              {pluginDiscount && (
+                <div className="flex items-center justify-between text-green-700">
+                  <span>{pluginDiscount.label}</span>
+                  <span>−{formatChf(pluginDiscount.discountCents)}</span>
+                </div>
+              )}
             </div>
           )}
           <div className="flex items-center justify-between pb-2">
@@ -969,14 +977,7 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
               <p className="text-base font-semibold">Total</p>
               <span className="text-muted-foreground text-xs">{cart.items.length} Produkte</span>
             </div>
-            <div className="flex flex-col items-end">
-              {discountAmount > 0 && (
-                <span className="text-muted-foreground text-sm line-through">
-                  {formatChf(originalTotal + depositCents)}
-                </span>
-              )}
-              <p className="text-base font-semibold">{formatChf(payableTotal)}</p>
-            </div>
+            <p className="text-base font-semibold">{formatChf(payableTotal)}</p>
           </div>
           <div className="flex flex-col gap-2">
             <Button
@@ -1030,9 +1031,25 @@ export function BasketPanel({ mode = "QR_CODE", submitOrder, createOrder, discar
           </DialogHeader>
 
           {pluginDiscount && (
-            <div className="flex items-center justify-between rounded-xl bg-green-100 px-3 py-2 text-sm">
-              <span className="font-medium text-green-700">{pluginDiscount.label}</span>
-              <span className="text-green-600">−{formatChf(pluginDiscount.amountCents)}</span>
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-green-100 px-3 py-2 text-sm">
+              <div className="flex flex-col">
+                <span className="font-medium text-green-700">{pluginDiscount.label}</span>
+                <span className="text-green-600">−{formatChf(pluginDiscount.discountCents)}</span>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={removePluginDiscount}
+                disabled={removingDiscount || busy}
+                className="h-8 px-2 text-xs text-red-600"
+              >
+                {removingDiscount ? "Wird entfernt…" : "Entfernen"}
+              </Button>
+            </div>
+          )}
+          {tender === null && error && (
+            <div role="alert" className="text-sm text-red-600">
+              {error}
             </div>
           )}
 

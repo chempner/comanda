@@ -10,9 +10,48 @@ import { useCart } from "@/contexts/cart-context"
 import { isApiError } from "@/lib/api"
 import { createOrder, initiatePayment } from "@/lib/api/payments"
 import { extractSoldOutItems, extractUnavailableItems, stashSoldOut } from "@/lib/checkout-sold-out"
-import { type ActiveCoupon, clearCoupon, couponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
+import { type ActiveCoupon, clearCoupon, estimateCouponDiscountCents, loadCoupon } from "@/lib/coupon-storage"
 import { addOrder } from "@/lib/orders-storage"
 import { cartDepositCents, formatChf } from "@/lib/utils"
+
+const CLUB_DECLINE: Record<string, string> = {
+  not_redeemable: "Dein 100er-Club-Guthaben reicht für diese Bestellung nicht mehr.",
+  member_inactive: "Deine 100er-Club-Mitgliedschaft ist im Moment nicht gültig.",
+  member_not_found: "Der 100er Club findet deine Mitgliedschaft nicht.",
+}
+
+type CouponProblem = {
+  message: string
+  // The coupon itself can't be used any more (as opposed to the club saying no).
+  linkGone: boolean
+  canRetry: boolean
+}
+
+function couponProblemFor(code: string | undefined): CouponProblem | null {
+  if (!code) return null
+  if (code in CLUB_DECLINE) return { message: CLUB_DECLINE[code]!, linkGone: false, canRetry: false }
+  if (code === "club_unavailable") {
+    return { message: "Der 100er Club ist gerade nicht erreichbar.", linkGone: false, canRetry: true }
+  }
+  if (code === "coupon_in_use") {
+    return {
+      message: "Mit diesem Gratis-Link wird gerade eine andere Bestellung bezahlt.",
+      linkGone: false,
+      canRetry: true,
+    }
+  }
+  if (code === "coupon_not_open" || code === "coupon_not_found") {
+    return { message: "Dieser Gratis-Link ist abgelaufen oder wurde schon verwendet.", linkGone: true, canRetry: false }
+  }
+  if (code === "coupon_not_applicable") {
+    return {
+      message: "Im Warenkorb ist kein Produkt, das dieser Gratis-Link gratis macht.",
+      linkGone: true,
+      canRetry: false,
+    }
+  }
+  return null
+}
 
 export function CheckoutClient() {
   const { user, accessToken } = useAuth()
@@ -23,19 +62,21 @@ export function CheckoutClient() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [coupon, setCoupon] = useState<ActiveCoupon | null>(null)
+  const [couponProblem, setCouponProblem] = useState<CouponProblem | null>(null)
 
   useEffect(() => {
     setCoupon(loadCoupon())
   }, [])
 
-  const discountCents = couponDiscountCents(cart.items, coupon)
+  const discountCents = estimateCouponDiscountCents(cart.items, coupon)
   const payableCents = cart.totalCents - discountCents + depositCents
 
-  const handlePayment = async () => {
+  const handlePayment = async (useCoupon: ActiveCoupon | null = coupon) => {
     if (cart.items.length === 0) return
 
     setLoading(true)
     setError(null)
+    setCouponProblem(null)
 
     try {
       const items = cart.items.map((i) => ({
@@ -52,12 +93,12 @@ export function CheckoutClient() {
       }))
 
       // Step 1: Create order
+      // The coupon stays stored until the payment succeeded: if the guest gives
+      // up the payment, the server frees it and the next try uses it again.
       const orderRes = await createOrder(
-        { items, contactEmail: email || undefined, couponCode: coupon?.code },
+        { items, contactEmail: email || undefined, couponCode: useCoupon?.code },
         accessToken || undefined
       )
-      // The order holds the coupon now; it opens again if the payment is given up.
-      clearCoupon()
 
       const returnUrl = `${window.location.origin}/checkout/payment/next?order_id=${encodeURIComponent(orderRes.id)}`
 
@@ -73,7 +114,8 @@ export function CheckoutClient() {
           JSON.stringify({
             orderId: orderRes.id,
             items: cart.items,
-            totalCents: cart.totalCents,
+            totalCents: orderRes.totalCents,
+            discountCents: orderRes.discountCents ?? 0,
           })
         )
       } catch {}
@@ -104,14 +146,9 @@ export function CheckoutClient() {
         router.push("/checkout")
         return
       }
-      if (isApiError(e) && e.code?.startsWith("coupon_")) {
-        clearCoupon()
-        setCoupon(null)
-        setError(
-          e.code === "coupon_in_use"
-            ? "Der Gutschein wird gerade für eine andere Bestellung gebraucht. Bitte versuch es gleich nochmals."
-            : "Der Gutschein ist nicht mehr gültig. Ohne ihn kostet die Bestellung den vollen Preis."
-        )
+      const problem = useCoupon && isApiError(e) ? couponProblemFor(e.code) : null
+      if (problem) {
+        setCouponProblem(problem)
         return
       }
       const msg = isApiError(e) || e instanceof Error ? e.message : "Fehler beim Erstellen der Zahlung"
@@ -119,6 +156,12 @@ export function CheckoutClient() {
     } finally {
       setLoading(false)
     }
+  }
+
+  const payWithoutCoupon = () => {
+    clearCoupon()
+    setCoupon(null)
+    void handlePayment(null)
   }
 
   return (
@@ -170,6 +213,22 @@ export function CheckoutClient() {
         </p>
       )}
 
+      {couponProblem && coupon && (
+        <div role="alert" className="space-y-3 rounded-[11px] border border-red-200 bg-red-50 p-4">
+          <p className="text-red-700">{couponProblem.message}</p>
+          <div className="flex flex-wrap gap-2">
+            {couponProblem.canRetry && (
+              <Button variant="outline" className="rounded-pill" disabled={loading} onClick={() => handlePayment()}>
+                Nochmals versuchen
+              </Button>
+            )}
+            <Button className="rounded-pill" disabled={loading} onClick={payWithoutCoupon}>
+              {couponProblem.linkGone ? `Ohne ${coupon.label} weiter` : `Ohne ${coupon.label} bezahlen`}
+            </Button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-background fixed right-0 bottom-0 left-0 z-50 p-4">
         <div className="mx-auto flex max-w-xl items-center justify-between gap-3">
           <Button
@@ -182,8 +241,8 @@ export function CheckoutClient() {
           </Button>
 
           <Button
-            onClick={handlePayment}
-            disabled={loading || cart.items.length === 0}
+            onClick={() => handlePayment()}
+            disabled={loading || cart.items.length === 0 || couponProblem !== null}
             className="rounded-pill h-12 flex-1 text-base font-medium md:min-w-64 md:flex-none"
           >
             {loading ? "Wird vorbereitet…" : payableCents === 0 ? "Gratis bestellen" : "Jetzt mit TWINT zahlen"}

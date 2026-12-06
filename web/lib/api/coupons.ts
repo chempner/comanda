@@ -5,19 +5,23 @@ export type CouponStatus = "open" | "redeemed" | "expired" | "cancelled"
 export interface CouponPublic {
   status: CouponStatus
   label: string
-  expiresAt: string
+  // Percent off each discounted unit; 100 means free.
+  percent: number
+  expiresAt: string | null
   items: { productId: string; name: string; image: string | null; quantity: number }[]
 }
 
 export interface CouponAdmin {
   id: string
-  source: string
-  reference: string
+  issuer: string | null
+  reference: string | null
   status: CouponStatus
   label: string
+  percent: number
   items: { productId: string; quantity: number }[]
-  orderId: string | null
-  expiresAt: string
+  uses: number
+  maxUses: number | null
+  expiresAt: string | null
   createdAt: string
 }
 

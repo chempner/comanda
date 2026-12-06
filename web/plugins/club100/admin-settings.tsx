@@ -14,8 +14,8 @@ const STATUS: Record<CouponAdmin["status"], string> = {
   cancelled: "Storniert",
 }
 
-// The coupons the club's system created. An open one can be withdrawn here;
-// the club then gets its credit back.
+// The coupons the 100er Club used: shop links from the club's system and the
+// ones the POS created while booking. An open one can be withdrawn here.
 export default function Club100AdminSettings({ ctx }: SlotComponentProps<"admin.settings.section">) {
   const { token } = ctx
   const [coupons, setCoupons] = useState<CouponAdmin[]>([])
@@ -49,7 +49,7 @@ export default function Club100AdminSettings({ ctx }: SlotComponentProps<"admin.
   return (
     <Card className="rounded-2xl">
       <CardHeader>
-        <CardTitle>100 Club – Gutscheine</CardTitle>
+        <CardTitle>100er Club – Gutscheine</CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
         {error && (
@@ -63,7 +63,7 @@ export default function Club100AdminSettings({ ctx }: SlotComponentProps<"admin.
             <li key={c.id} className="flex items-center justify-between gap-3 py-2 text-sm">
               <span>
                 {new Date(c.createdAt).toLocaleString("de-CH")} · {c.items.reduce((n, i) => n + i.quantity, 0)} Artikel
-                · {STATUS[c.status]}
+                {c.percent < 100 ? ` · ${c.percent} %` : ""} · {STATUS[c.status]}
               </span>
               {c.status === "open" && (
                 <Button size="sm" variant="outline" onClick={() => cancel(c.id)} disabled={busy === c.id}>

@@ -23,12 +23,9 @@ export default function CouponPage() {
     ;(async () => {
       try {
         const coupon = await getCouponByCode(code)
-        if (coupon.status !== "open" || new Date(coupon.expiresAt).getTime() <= Date.now()) {
-          setMessage(
-            coupon.status === "redeemed"
-              ? "Dieser Gutschein ist schon eingelöst."
-              : "Dieser Gutschein ist nicht mehr gültig."
-          )
+        const expired = coupon.expiresAt !== null && new Date(coupon.expiresAt).getTime() <= Date.now()
+        if (coupon.status !== "open" || expired) {
+          setMessage("Dieser Gratis-Link ist abgelaufen oder wurde schon verwendet.")
           return
         }
         const { items: products } = await listProducts({ visible: true })
@@ -42,12 +39,13 @@ export default function CouponPage() {
         saveCoupon({
           code,
           label: coupon.label,
+          percent: coupon.percent,
           expiresAt: coupon.expiresAt,
           items: coupon.items.map(({ productId, quantity }) => ({ productId, quantity })),
         })
         router.replace("/checkout")
       } catch {
-        setMessage("Diesen Gutschein gibt es nicht.")
+        setMessage("Diesen Gratis-Link gibt es nicht.")
       }
     })()
   }, [code, router, addToCart, getTotalProductQuantity])
