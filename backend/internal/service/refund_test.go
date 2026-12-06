@@ -274,22 +274,31 @@ func TestRemainingPickupLines(t *testing.T) {
 	}
 }
 
-func TestPaidWithPlugins(t *testing.T) {
+func TestOrderPluginsAsksPayersAndCouponIssuersOnce(t *testing.T) {
 	key := "membership"
+	club := "club100"
 	empty := ""
-	ord := &ent.Order{Edges: ent.OrderEdges{Payments: []*ent.OrderPayment{
-		{Method: orderpayment.MethodCASH},
-		{Method: orderpayment.MethodGRATIS_PLUGIN, PluginKey: &key},
-		{Method: orderpayment.MethodCASH, PluginKey: &key},
-		{Method: orderpayment.MethodCASH, PluginKey: &empty},
-	}}}
+	ord := &ent.Order{Edges: ent.OrderEdges{
+		Payments: []*ent.OrderPayment{
+			{Method: orderpayment.MethodCASH},
+			{Method: orderpayment.MethodGRATIS_PLUGIN, PluginKey: &key},
+			{Method: orderpayment.MethodCASH, PluginKey: &key},
+			{Method: orderpayment.MethodCASH, PluginKey: &empty},
+		},
+		Lines: []*ent.OrderLine{
+			{ID: "l1", Edges: ent.OrderLineEdges{Coupon: &ent.Coupon{Issuer: &club}}},
+			{ID: "l2", Edges: ent.OrderLineEdges{Coupon: &ent.Coupon{Issuer: &club}}},
+			{ID: "l3", Edges: ent.OrderLineEdges{Coupon: &ent.Coupon{}}},
+			{ID: "l4"},
+		},
+	}}
 
-	got := paidWithPlugins(ord)
-	if len(got) != 1 || got[0] != key {
-		t.Fatalf("a plugin is asked once per order, got %v", got)
+	got := orderPlugins(ord)
+	if len(got) != 2 || got[0] != key || got[1] != club {
+		t.Fatalf("each plugin is asked once per order, got %v", got)
 	}
-	if len(paidWithPlugins(&ent.Order{})) != 0 {
-		t.Fatalf("an order without plugin payments asks nobody")
+	if len(orderPlugins(&ent.Order{})) != 0 {
+		t.Fatalf("an order without plugins asks nobody")
 	}
 }
 

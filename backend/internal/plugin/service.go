@@ -2,9 +2,6 @@ package plugin
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -25,9 +22,8 @@ var (
 	ErrPluginDisabled = errors.New("plugin: not enabled for tenant")
 	ErrNoPaymentHook  = errors.New("plugin: does not implement PaymentHook")
 	ErrNoRefundHook   = errors.New("plugin: does not implement RefundHook")
-	ErrNoCouponHook   = errors.New("plugin: does not implement CouponHook")
-	// ErrStopRetry marks a failure that sending the same thing again won't fix.
-	ErrStopRetry = errors.New("plugin: do not retry")
+	ErrNoCouponBooker = errors.New("plugin: does not implement CouponBooker")
+	ErrNoConnection   = errors.New("plugin: has no connection to test")
 )
 
 const enabledCacheTTL = 5 * time.Second
@@ -46,7 +42,8 @@ type TenantPluginState struct {
 	SecretsConfiguredAt *time.Time
 }
 
-// Nil fields are left unchanged; a non-nil Secrets map replaces stored secrets wholesale.
+// Nil fields are left unchanged. Secrets are merged into the stored ones; an
+// empty value keeps what is stored.
 type UpdateInput struct {
 	Enabled *bool
 	Config  json.RawMessage
@@ -57,10 +54,12 @@ type Service interface {
 	Enabled(ctx context.Context, key string) (bool, error)
 	PaymentHook(ctx context.Context, key string) (PaymentHook, error)
 	RefundHook(ctx context.Context, key string) (RefundHook, error)
-	CouponHook(ctx context.Context, key string) (CouponHook, error)
-	// CouponSource names the enabled coupon-issuing plugin the key belongs to,
-	// or "" when it belongs to none.
-	CouponSource(ctx context.Context, presentedKey string) (string, error)
+	// CouponBooker is the enabled plugin that issued a coupon, when it books
+	// orders that use its coupons.
+	CouponBooker(ctx context.Context, key string) (CouponBooker, error)
+	ConnectionTester(key string) (ConnectionTester, error)
+	// Has says whether a plugin with this key is registered.
+	Has(key string) bool
 	RequirePlugin(key string) func(http.Handler) http.Handler
 	ListPublic(ctx context.Context) ([]PublicPlugin, error)
 	Config(ctx context.Context, key string) (json.RawMessage, error)
@@ -159,46 +158,33 @@ func (s *service) RefundHook(ctx context.Context, key string) (RefundHook, error
 	return hook, nil
 }
 
-func (s *service) CouponHook(ctx context.Context, key string) (CouponHook, error) {
+func (s *service) CouponBooker(ctx context.Context, key string) (CouponBooker, error) {
+	p, err := s.enabledPlugin(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := p.(CouponBooker)
+	if !ok {
+		return nil, ErrNoCouponBooker
+	}
+	return b, nil
+}
+
+func (s *service) Has(key string) bool {
+	_, ok := s.registry[key]
+	return ok
+}
+
+func (s *service) ConnectionTester(key string) (ConnectionTester, error) {
 	p, ok := s.registry[key]
 	if !ok {
 		return nil, ErrUnknownPlugin
 	}
-	// A disabled plugin still hears about coupons it created while enabled.
-	hook, ok := p.(CouponHook)
+	t, ok := p.(ConnectionTester)
 	if !ok {
-		return nil, ErrNoCouponHook
+		return nil, ErrNoConnection
 	}
-	return hook, nil
-}
-
-func (s *service) CouponSource(ctx context.Context, presentedKey string) (string, error) {
-	if presentedKey == "" {
-		return "", nil
-	}
-	sum := sha256.Sum256([]byte(presentedKey))
-	presented := hex.EncodeToString(sum[:])
-	for _, p := range s.order {
-		if _, ok := p.(CouponIssuer); !ok {
-			continue
-		}
-		enabled, err := s.Enabled(ctx, p.Key())
-		if err != nil {
-			return "", err
-		}
-		if !enabled {
-			continue
-		}
-		secrets, err := s.Secrets(ctx, p.Key())
-		if err != nil {
-			return "", err
-		}
-		stored := secrets["couponKeyHash"]
-		if stored != "" && subtle.ConstantTimeCompare([]byte(stored), []byte(presented)) == 1 {
-			return p.Key(), nil
-		}
-	}
-	return "", nil
+	return t, nil
 }
 
 func (s *service) enabledPlugin(ctx context.Context, key string) (Plugin, error) {
@@ -284,10 +270,14 @@ func (s *service) Secrets(ctx context.Context, key string) (map[string]string, e
 	if row.SecretsEnc == nil || len(*row.SecretsEnc) == 0 {
 		return map[string]string{}, nil
 	}
+	return s.decryptSecrets(string(*row.SecretsEnc))
+}
+
+func (s *service) decryptSecrets(blob string) (map[string]string, error) {
 	if s.enc == nil {
 		return nil, errors.New("plugin: encryptor not configured")
 	}
-	plaintext, err := s.enc.DecryptString(string(*row.SecretsEnc))
+	plaintext, err := s.enc.DecryptString(blob)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +344,18 @@ func (s *service) SetForTenant(ctx context.Context, tenantID, key string, in Upd
 		up.Config = json.RawMessage("{}")
 	}
 	if in.Secrets != nil {
-		blob, err := s.encryptSecrets(in.Secrets)
+		merged := map[string]string{}
+		if existing != nil && existing.SecretsEnc != nil && len(*existing.SecretsEnc) > 0 {
+			if merged, err = s.decryptSecrets(string(*existing.SecretsEnc)); err != nil {
+				return TenantPluginState{}, err
+			}
+		}
+		for k, v := range in.Secrets {
+			if v != "" {
+				merged[k] = v
+			}
+		}
+		blob, err := s.encryptSecrets(merged)
 		if err != nil {
 			return TenantPluginState{}, err
 		}

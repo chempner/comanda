@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -103,8 +102,6 @@ type CreateCheckoutInput struct {
 	CustomerEmail *string `json:"customerEmail,omitempty"`
 	// Origin is the order origin (shop or pos). Defaults to shop if empty.
 	Origin order.Origin `json:"-"`
-	// FreeUnits are a coupon's free units per product; those units are priced at 0.
-	FreeUnits map[string]int `json:"-"`
 }
 
 type CheckoutItemInput struct {
@@ -118,48 +115,6 @@ type CheckoutItemInput struct {
 	ConfigurationVariants map[string]string `json:"configurationVariants,omitempty"`
 	// VariantID selects a variant; required iff the product defines variants.
 	VariantID *string `json:"variantId,omitempty"`
-}
-
-// splitFreeUnits moves a coupon's free units into items of their own, the
-// dearest first: an item of a product with free units left is split into a
-// free part and the rest. isFree marks the free items; they are priced at 0,
-// their deposit is still charged.
-func splitFreeUnits(items []CheckoutItemInput, free map[string]int, unitPrice func(CheckoutItemInput) int64) (out []CheckoutItemInput, isFree []bool) {
-	if len(free) == 0 {
-		return items, make([]bool, len(items))
-	}
-	left := make(map[string]int, len(free))
-	for id, n := range free {
-		left[id] = n
-	}
-	order := make([]int, len(items))
-	for i := range items {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(a, b int) bool { return unitPrice(items[order[a]]) > unitPrice(items[order[b]]) })
-	freeQty := make([]int, len(items))
-	for _, i := range order {
-		it := items[i]
-		n := min(it.Quantity, left[it.ProductID])
-		freeQty[i] = n
-		left[it.ProductID] -= n
-	}
-	out = make([]CheckoutItemInput, 0, len(items))
-	isFree = make([]bool, 0, len(items))
-	for i, it := range items {
-		if n := freeQty[i]; n > 0 {
-			f := it
-			f.Quantity = n
-			out = append(out, f)
-			isFree = append(isFree, true)
-			it.Quantity -= n
-		}
-		if it.Quantity > 0 {
-			out = append(out, it)
-			isFree = append(isFree, false)
-		}
-	}
-	return out, isFree
 }
 
 type CheckoutPreparation struct {
@@ -360,23 +315,6 @@ func (s *paymentService) PrepareAndCreateOrder(ctx context.Context, in CreateChe
 	for _, p := range products {
 		productMap[p.ID] = p
 	}
-	var isFree []bool
-	in.Items, isFree = splitFreeUnits(in.Items, in.FreeUnits, func(it CheckoutItemInput) int64 {
-		p, ok := productMap[it.ProductID]
-		if !ok {
-			return 0
-		}
-		price := p.PriceCents
-		if it.VariantID != nil {
-			for _, v := range p.Edges.Variants {
-				if v.ID == *it.VariantID {
-					price += v.PriceAdjustmentCents
-				}
-			}
-		}
-		return price
-	})
-
 	variantByItem := make(map[int]*ent.ProductVariant, len(in.Items))
 	for i, it := range in.Items {
 		p, ok := productMap[it.ProductID]
@@ -477,9 +415,6 @@ func (s *paymentService) PrepareAndCreateOrder(ctx context.Context, in CreateChe
 		unitPriceCents := p.PriceCents
 		if v := variantByItem[i]; v != nil {
 			unitPriceCents += v.PriceAdjustmentCents
-		}
-		if isFree[i] {
-			unitPriceCents = 0
 		}
 		lineCents := (unitPriceCents + p.DepositCents) * int64(it.Quantity)
 		totalCents += lineCents
@@ -587,9 +522,6 @@ func (s *paymentService) PrepareAndCreateOrder(ctx context.Context, in CreateChe
 			parentLine.VariantID = &v.ID
 			parentLine.VariantValue = &v.Value
 			parentLine.UnitPriceCents = p.PriceCents + v.PriceAdjustmentCents
-		}
-		if isFree[i] {
-			parentLine.UnitPriceCents = 0
 		}
 		orderLines = append(orderLines, parentLine)
 
@@ -1381,11 +1313,19 @@ func buildReceiptItems(lines []*ent.OrderLine) []ReceiptLineItem {
 
 	items := make([]ReceiptLineItem, 0, len(roots))
 	for _, r := range roots {
+		children := childrenByParent[r.ID]
+		if r.DiscountedUnits > 0 {
+			children = append(children, ReceiptLineItem{
+				Title:    "Rabatt",
+				Quantity: r.DiscountedUnits,
+				Cents:    -(r.DiscountCents / int64(r.DiscountedUnits)),
+			})
+		}
 		items = append(items, ReceiptLineItem{
 			Title:    displayTitle(r.Title, r.VariantValue),
 			Quantity: r.Quantity,
 			Cents:    r.UnitPriceCents,
-			Children: childrenByParent[r.ID],
+			Children: children,
 		})
 	}
 	return items

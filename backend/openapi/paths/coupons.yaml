@@ -4,14 +4,16 @@ collection:
     summary: Create a coupon
     description: >-
       Creates a coupon for products that are free in one shop order and returns
-      the link that opens the shop with them in the basket. Called by a plugin's
-      system with the key Comanda created for it. The same `reference` twice
-      returns the first coupon (`200`); with a different body it is a
-      `409 reference_conflict`. A coupon holds at most 10 units, and each
-      product must be one the shop sells right now (`409 product_unavailable`).
+      the link that opens the shop with them in the basket. Called by an outside
+      system with an integration key that has the `coupons:create` scope; the
+      key's plugin becomes the coupon's issuer. Nothing is held: the issuer books
+      when the order is placed. The same `reference` twice returns the first
+      coupon (`200`); with a different body it is a `409 reference_conflict`. A
+      coupon holds at most 10 units, and each product must be one the shop sells
+      right now (`409 product_unavailable`).
     operationId: createCoupon
     security:
-      - couponKey: []
+      - integrationKey: []
     requestBody:
       required: true
       content:

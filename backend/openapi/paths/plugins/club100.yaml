@@ -1,13 +1,13 @@
 redeemable:
   post:
     tags: [Plugins]
-    summary: Check a 100 Club card
+    summary: Check a 100er Club card
     description: >-
-      Asks the club's system which products of the basket are free for the
-      member whose QR code was scanned. Books nothing. A `409` carries the
-      club's reason in `code` (`member_not_found`, `member_inactive`,
-      `not_redeemable`); a `503` means the club didn't answer and the member
-      pays normally.
+      Asks the club's system which products of the pending POS order are free
+      for the member whose QR code was scanned, and what that would take off the
+      total. Books nothing. A `409` carries the club's reason in `code`
+      (`member_not_found`, `member_inactive`, `not_redeemable`); a `503` means
+      the club didn't answer and the member pays normally.
     operationId: club100CheckRedeemable
     security:
       - deviceAuth: []
@@ -52,12 +52,13 @@ booking:
         type: string
   post:
     tags: [Plugins]
-    summary: Book a 100 Club redemption for a till order
+    summary: Book the 100er Club for a POS order
     description: >-
-      Books the free products with the club's system for a pending till order,
-      before any money is taken. The payment then carries the plugin. Booking
-      the same order again returns its booking. If the order is never paid, the
-      club gets its credit back in the background.
+      Books the free products with the club's system for a pending POS order,
+      before any money is taken, and applies the discount to the order. The POS
+      charges the returned total. Booking the same order again returns the
+      booking. If the order is never paid, the club gets its credit back in the
+      background.
     operationId: club100BookOrder
     security:
       - deviceAuth: []
@@ -87,7 +88,7 @@ booking:
             schema:
               $ref: "../../schemas/common.yaml#/Error"
       "422":
-        description: The order can't be booked (not a pending till order, or it holds fewer units).
+        description: The order can't be booked (not a pending POS order, already booked for someone else, or it holds fewer units).
         content:
           application/json:
             schema:
@@ -98,4 +99,31 @@ booking:
           application/json:
             schema:
               $ref: "../../schemas/common.yaml#/Error"
-
+  delete:
+    tags: [Plugins]
+    summary: Remove the 100er Club from a POS order
+    description: >-
+      Takes the 100er Club discount off a pending POS order and gives the credit
+      back to the club in the background. The POS then charges the full total.
+    operationId: club100RemoveBooking
+    security:
+      - deviceAuth: []
+    responses:
+      "200":
+        description: Removed.
+        content:
+          application/json:
+            schema:
+              $ref: "../../schemas/plugins/club100.yaml#/Club100BookingRemoved"
+      "404":
+        description: The order has no 100er Club booking.
+        content:
+          application/json:
+            schema:
+              $ref: "../../schemas/common.yaml#/Error"
+      "422":
+        description: The order isn't pending any more.
+        content:
+          application/json:
+            schema:
+              $ref: "../../schemas/common.yaml#/Error"

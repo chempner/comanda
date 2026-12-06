@@ -6,29 +6,26 @@ Club100ProductQuantity:
       type: string
     name:
       type: string
-      description: Product name as shown at the till. For the club's logs only.
+      description: Product name as shown at the POS. For the club's logs only.
     quantity:
       type: integer
       minimum: 1
 
 Club100RedeemableRequest:
   type: object
-  required: [memberId, products]
+  required: [memberId, orderId]
   properties:
     memberId:
       type: string
-      maxLength: 512
+      maxLength: 64
       description: The text inside the member's QR code, exactly as scanned.
-    products:
-      type: array
-      minItems: 1
-      maxItems: 100
-      items:
-        $ref: "#/Club100ProductQuantity"
+    orderId:
+      type: string
+      description: The pending POS order being paid. Its lines are the basket the club checks.
 
 Club100Redeemable:
   type: object
-  required: [memberId, displayName, products]
+  required: [memberId, displayName, products, discountCents, totalCents]
   properties:
     memberId:
       type: string
@@ -40,6 +37,12 @@ Club100Redeemable:
       description: Only what is free for this member, with the quantity the club allows.
       items:
         $ref: "#/Club100ProductQuantity"
+    discountCents:
+      type: integer
+      description: What booking these products would take off the order.
+    totalCents:
+      type: integer
+      description: The order total after that discount, deposits included.
 
 Club100BookingRequest:
   type: object
@@ -47,26 +50,36 @@ Club100BookingRequest:
   properties:
     memberId:
       type: string
-      maxLength: 512
-    memberName:
-      type: string
-      maxLength: 200
+      maxLength: 64
     products:
       type: array
       minItems: 1
       maxItems: 100
+      description: The products from the check, as the club returned them.
       items:
         $ref: "#/Club100ProductQuantity"
 
 Club100Booking:
   type: object
-  required: [orderId, memberName, products]
+  required: [orderId, label, discountCents, totalCents]
   properties:
     orderId:
       type: string
-    memberName:
+    label:
       type: string
-    products:
-      type: array
-      items:
-        $ref: "#/Club100ProductQuantity"
+      description: Shown next to the discount on the basket and the receipt.
+    discountCents:
+      type: integer
+    totalCents:
+      type: integer
+      description: The order total to charge now, deposits included. Zero means nothing is left to pay.
+
+Club100BookingRemoved:
+  type: object
+  required: [orderId, totalCents]
+  properties:
+    orderId:
+      type: string
+    totalCents:
+      type: integer
+      description: The order total without the 100er Club discount.

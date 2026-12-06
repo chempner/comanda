@@ -9,12 +9,14 @@ import (
 	"backend/internal/generated/ent/bundleslotoption"
 	"backend/internal/generated/ent/category"
 	"backend/internal/generated/ent/club100booking"
-	"backend/internal/generated/ent/club100redemption"
 	"backend/internal/generated/ent/coupon"
+	"backend/internal/generated/ent/couponproduct"
+	"backend/internal/generated/ent/couponuse"
 	"backend/internal/generated/ent/device"
 	"backend/internal/generated/ent/devicebinding"
 	"backend/internal/generated/ent/deviceproduct"
 	"backend/internal/generated/ent/idempotency"
+	"backend/internal/generated/ent/integrationkey"
 	"backend/internal/generated/ent/inventoryledger"
 	"backend/internal/generated/ent/jeton"
 	"backend/internal/generated/ent/migrate"
@@ -55,7 +57,9 @@ var typeToTable = map[string]string{
 	"InventoryLedger":          inventoryledger.Table,
 	"Club100Booking":           club100booking.Table,
 	"Coupon":                   coupon.Table,
-	"Club100Redemption":        club100redemption.Table,
+	"CouponProduct":            couponproduct.Table,
+	"CouponUse":                couponuse.Table,
+	"IntegrationKey":           integrationkey.Table,
 	"Settings":                 settings.Table,
 	"Idempotency":              idempotency.Table,
 	"Device":                   device.Table,

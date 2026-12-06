@@ -2,7 +2,6 @@ package club100
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"time"
 
@@ -34,7 +33,7 @@ func New() *Plugin {
 }
 
 func (p *Plugin) Key() string  { return Key }
-func (p *Plugin) Name() string { return "100 Club" }
+func (p *Plugin) Name() string { return "100er Club" }
 
 func (p *Plugin) Module() fx.Option {
 	return fx.Options(
@@ -60,29 +59,22 @@ func (p *Plugin) Routes(wrapper *generated.ServerInterfaceWrapper, mw plugin.Mid
 			gr.Use(mw.RequireDevice(auth.DeviceTypePOS))
 			gr.Post("/redeemable", w.Club100CheckRedeemable)
 			gr.Post("/orders/{orderId}/booking", w.Club100BookOrder)
+			gr.Delete("/orders/{orderId}/booking", w.Club100RemoveBooking)
 		})
 	}
-}
-
-// The payment carries the plugin only after the order was booked with the club.
-func (p *Plugin) ValidatePayment(ctx context.Context, order *ent.Order, _ json.RawMessage) error {
-	return p.rt.svc.ValidatePayment(ctx, order.ID)
-}
-
-func (p *Plugin) OnPaymentRecorded(ctx context.Context, order *ent.Order, _ string, _ json.RawMessage) error {
-	return p.rt.svc.MarkPaid(ctx, order.ID)
 }
 
 func (p *Plugin) OnOrderRefunded(ctx context.Context, order *ent.Order, in plugin.RefundedOrder) error {
 	return p.rt.svc.OnOrderRefunded(ctx, order, in)
 }
 
-// IssuesCoupons lets the club's system create shop coupons with the key whose
-// hash is the secret "couponKeyHash".
-func (p *Plugin) IssuesCoupons() {}
+// BookCouponOrder books a shop order that uses a coupon the club created.
+func (p *Plugin) BookCouponOrder(ctx context.Context, c *ent.Coupon, order *ent.Order, units map[string]int) error {
+	return p.rt.svc.BookCouponOrder(ctx, c, order, units)
+}
 
-func (p *Plugin) OnCouponChanged(ctx context.Context, c *ent.Coupon) error {
-	return p.rt.svc.CouponChanged(ctx, c)
+func (p *Plugin) TestConnection(ctx context.Context) plugin.ConnectionTestResult {
+	return p.rt.svc.TestConnection(ctx)
 }
 
 const (
@@ -102,7 +94,7 @@ func startBackground(lc fx.Lifecycle, priv *database.PrivilegedClient, appDB *da
 
 	pass := func() {
 		now := time.Now()
-		stale, err := bookings.ListStaleBooked(ctx, priv.Client, now.Add(-abandonAfter), batchLimit)
+		stale, err := bookings.ListStale(ctx, priv.Client, now.Add(-abandonAfter), batchLimit)
 		if err != nil {
 			logger.Warn("club100: list stale bookings failed", zap.Error(err))
 		}

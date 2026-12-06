@@ -330,6 +330,10 @@ func NewRouter(
 
 			pa.Get("/platform/tenants/{tenantId}/plugins", wrapper.ListTenantPlugins)
 			pa.Put("/platform/tenants/{tenantId}/plugins/{key}", wrapper.UpdateTenantPlugin)
+			pa.Post("/platform/tenants/{tenantId}/plugins/{key}/connection-test", wrapper.TestTenantPluginConnection)
+			pa.Get("/platform/tenants/{tenantId}/integration-keys", wrapper.ListIntegrationKeys)
+			pa.Post("/platform/tenants/{tenantId}/integration-keys", wrapper.CreateIntegrationKey)
+			pa.Post("/platform/tenants/{tenantId}/integration-keys/{keyId}/revoke", wrapper.RevokeIntegrationKey)
 
 			pa.Get("/platform/qa/runs", wrapper.ListQaRuns)
 			pa.Post("/platform/qa/runs", wrapper.CreateQaRun)

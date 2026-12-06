@@ -7,17 +7,22 @@ CouponItem:
     quantity:
       type: integer
       minimum: 1
-      description: Units of this product that are free with the coupon.
+      description: Units of this product the coupon discounts.
 
 CouponCreate:
   type: object
-  required: [reference, label, items]
+  required: [reference, label, memberId, items]
   properties:
     reference:
       type: string
       minLength: 1
       maxLength: 100
       description: Your id for the coupon. The same reference twice is one coupon.
+    memberId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Your id for the member. Comanda sends it back as `member_id` when it books the order.
     label:
       type: string
       minLength: 1
@@ -79,15 +84,19 @@ CouponPublicItem:
 
 CouponPublic:
   type: object
-  required: [status, label, expiresAt, items]
+  required: [status, label, percent, items]
   properties:
     status:
       $ref: "#/CouponStatus"
     label:
       type: string
+    percent:
+      type: integer
+      description: Percent off each discounted unit. 100 means free.
     expiresAt:
       type: string
       format: date-time
+      nullable: true
     items:
       type: array
       items:
@@ -95,28 +104,37 @@ CouponPublic:
 
 CouponAdmin:
   type: object
-  required: [id, source, reference, status, label, items, expiresAt, createdAt]
+  required: [id, status, label, percent, items, uses, createdAt]
   properties:
     id:
       type: string
-    source:
+    issuer:
       type: string
+      nullable: true
+      description: The plugin that created the coupon, if any.
     reference:
       type: string
+      nullable: true
     status:
       $ref: "#/CouponStatus"
     label:
       type: string
+    percent:
+      type: integer
     items:
       type: array
       items:
         $ref: "#/CouponItem"
-    orderId:
-      type: string
+    uses:
+      type: integer
+      description: Orders that used the coupon and weren't given up.
+    maxUses:
+      type: integer
       nullable: true
     expiresAt:
       type: string
       format: date-time
+      nullable: true
     createdAt:
       type: string
       format: date-time

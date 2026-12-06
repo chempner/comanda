@@ -30,6 +30,7 @@ type Handlers struct {
 	orders          service.OrderService
 	payments        service.PaymentService
 	coupons         service.CouponService
+	integrationKeys service.IntegrationKeyService
 	refunds         service.RefundService
 	qrKeys          service.QRKeyService
 	pos             service.POSService
@@ -80,6 +81,7 @@ type HandlersDeps struct {
 	Orders          service.OrderService
 	Payments        service.PaymentService
 	Coupons         service.CouponService
+	IntegrationKeys service.IntegrationKeyService
 	Refunds         service.RefundService
 	QRKeys          service.QRKeyService
 	POS             service.POSService
@@ -117,6 +119,7 @@ func NewHandlers(deps HandlersDeps) *Handlers {
 		orders:          deps.Orders,
 		payments:        deps.Payments,
 		coupons:         deps.Coupons,
+		integrationKeys: deps.IntegrationKeys,
 		refunds:         deps.Refunds,
 		qrKeys:          deps.QRKeys,
 		pos:             deps.POS,

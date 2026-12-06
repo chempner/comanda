@@ -12,23 +12,20 @@ import (
 	"backend/internal/middleware"
 	"backend/internal/response"
 	"backend/internal/service"
-
-	"go.uber.org/zap"
 )
 
-// CreateCoupon is called by a plugin's system with the key Comanda created for
-// it; the key names the plugin that becomes the coupon's source.
+// CreateCoupon is called by an outside system with an integration key that may
+// create coupons; the key's plugin becomes the coupon's issuer.
 func (h *Handlers) CreateCoupon(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	source, err := h.plugins.CouponSource(ctx, key)
-	if err != nil {
-		h.logger.Error("coupon key check failed", zap.Error(err))
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not check the key")
+	presented := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	key, err := h.integrationKeys.Check(ctx, presented, service.IntegrationScopeCouponsCreate)
+	if errors.Is(err, service.ErrIntegrationKeyInvalid) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid API key.")
 		return
 	}
-	if source == "" {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid API key.")
+	if err != nil {
+		writeEntError(w, err)
 		return
 	}
 
@@ -37,15 +34,37 @@ func (h *Handlers) CreateCoupon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 		return
 	}
-	in := service.CouponCreateInput{Source: source, Reference: body.Reference, Label: body.Label}
-	for _, it := range body.Items {
-		in.Items = append(in.Items, service.CouponItemInput{ProductID: it.ProductId, Quantity: it.Quantity})
-	}
+	lifetime := service.CouponDefaultLifetime
 	if body.ExpiresInMinutes != nil {
-		in.Lifetime = time.Duration(*body.ExpiresInMinutes) * time.Minute
+		lifetime = time.Duration(*body.ExpiresInMinutes) * time.Minute
+	}
+	if lifetime < service.CouponMinLifetime || lifetime > service.CouponMaxLifetime {
+		writeError(w, http.StatusBadRequest, "invalid_request", "expiresInMinutes must be between 5 and 1440.")
+		return
+	}
+	reference := strings.TrimSpace(body.Reference)
+	memberID := strings.TrimSpace(body.MemberId)
+	if reference == "" || len(reference) > 100 || memberID == "" || len(memberID) > 64 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reference (1–100) and memberId (1–64) are required.")
+		return
+	}
+	expiresAt := time.Now().Add(lifetime)
+	maxUses := 1
+	in := service.CouponInput{
+		Label:     strings.TrimSpace(body.Label),
+		Percent:   100,
+		MaxUses:   &maxUses,
+		ExpiresAt: &expiresAt,
+		Issuer:    key.Plugin,
+		Reference: &reference,
+		MemberID:  &memberID,
+		WithCode:  true,
+	}
+	for _, it := range body.Items {
+		in.Products = append(in.Products, service.CouponProductInput{ProductID: it.ProductId, Units: it.Quantity})
 	}
 
-	c, created, err := h.coupons.Create(ctx, in)
+	v, created, err := h.coupons.Create(ctx, in)
 	var unavailable *service.CouponProductUnavailableError
 	switch {
 	case errors.As(err, &unavailable):
@@ -56,7 +75,7 @@ func (h *Handlers) CreateCoupon(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case errors.Is(err, service.ErrCouponReferenceConflict):
-		writeError(w, http.StatusConflict, "reference_conflict", "Reference "+body.Reference+" was used for a different coupon.")
+		writeError(w, http.StatusConflict, "reference_conflict", "Reference "+reference+" was used for a different coupon.")
 		return
 	case errors.Is(err, service.ErrCouponInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -69,20 +88,24 @@ func (h *Handlers) CreateCoupon(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	response.WriteJSON(w, status, generated.Coupon{
+	c := v.Coupon
+	out := generated.Coupon{
 		Id:        c.ID,
-		Reference: c.Reference,
-		Status:    generated.CouponStatus(c.Status),
+		Reference: reference,
+		Status:    generated.CouponStatus(v.Status),
 		Label:     c.Label,
-		Items:     toAPICouponItems(c),
-		ExpiresAt: c.ExpiresAt,
-		Url:       couponURL(r, c.Code),
-	})
+		Items:     toAPICouponItems(v.Products),
+		Url:       couponURL(r, deref(c.Code)),
+	}
+	if c.ExpiresAt != nil {
+		out.ExpiresAt = *c.ExpiresAt
+	}
+	response.WriteJSON(w, status, out)
 }
 
 func (h *Handlers) GetCouponByCode(w http.ResponseWriter, r *http.Request, code string) {
 	ctx := r.Context()
-	c, err := h.coupons.GetByCode(ctx, code)
+	v, err := h.coupons.GetByCode(ctx, code)
 	if errors.Is(err, service.ErrCouponNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "Coupon not found")
 		return
@@ -91,9 +114,9 @@ func (h *Handlers) GetCouponByCode(w http.ResponseWriter, r *http.Request, code 
 		writeEntError(w, err)
 		return
 	}
-	ids := make([]string, len(c.Items))
-	for i, it := range c.Items {
-		ids[i] = it.ProductID
+	ids := make([]string, len(v.Products))
+	for i, p := range v.Products {
+		ids[i] = p.ProductID
 	}
 	products, err := h.products.GetByIDs(ctx, ids)
 	if err != nil {
@@ -104,18 +127,19 @@ func (h *Handlers) GetCouponByCode(w http.ResponseWriter, r *http.Request, code 
 	for _, p := range products {
 		byID[p.ID] = p
 	}
-	items := make([]generated.CouponPublicItem, 0, len(c.Items))
-	for _, it := range c.Items {
-		p, ok := byID[it.ProductID]
+	items := make([]generated.CouponPublicItem, 0, len(v.Products))
+	for _, cp := range v.Products {
+		p, ok := byID[cp.ProductID]
 		if !ok {
 			continue
 		}
-		items = append(items, generated.CouponPublicItem{ProductId: p.ID, Name: p.Name, Image: p.Image, Quantity: it.Quantity})
+		items = append(items, generated.CouponPublicItem{ProductId: p.ID, Name: p.Name, Image: p.Image, Quantity: cp.Units})
 	}
 	response.WriteJSON(w, http.StatusOK, generated.CouponPublic{
-		Status:    generated.CouponStatus(c.Status),
-		Label:     c.Label,
-		ExpiresAt: c.ExpiresAt,
+		Status:    generated.CouponStatus(v.Status),
+		Label:     v.Coupon.Label,
+		Percent:   v.Coupon.Percent,
+		ExpiresAt: v.Coupon.ExpiresAt,
 		Items:     items,
 	})
 }
@@ -127,25 +151,23 @@ func (h *Handlers) ListCoupons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]generated.CouponAdmin, 0, len(rows))
-	for _, c := range rows {
-		items = append(items, toAPICouponAdmin(c))
+	for _, v := range rows {
+		items = append(items, toAPICouponAdmin(v))
 	}
 	response.WriteJSON(w, http.StatusOK, generated.CouponAdminList{Items: items})
 }
 
 func (h *Handlers) CancelCoupon(w http.ResponseWriter, r *http.Request, couponId string) {
-	c, err := h.coupons.Cancel(r.Context(), couponId)
+	v, err := h.coupons.Cancel(r.Context(), couponId)
 	switch {
 	case errors.Is(err, service.ErrCouponNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "Coupon not found")
-	case errors.Is(err, service.ErrCouponNotOpen):
-		writeError(w, http.StatusConflict, "coupon_not_open", "Only an open coupon can be cancelled")
 	case errors.Is(err, service.ErrCouponInUse):
 		writeError(w, http.StatusConflict, "coupon_in_use", "An order is paying with this coupon")
 	case err != nil:
 		writeEntError(w, err)
 	default:
-		response.WriteJSON(w, http.StatusOK, toAPICouponAdmin(c))
+		response.WriteJSON(w, http.StatusOK, toAPICouponAdmin(v))
 	}
 }
 
@@ -165,23 +187,26 @@ func couponURL(r *http.Request, code string) string {
 	return scheme + "://" + host + "/coupon/" + code
 }
 
-func toAPICouponItems(c *ent.Coupon) []generated.CouponItem {
-	out := make([]generated.CouponItem, 0, len(c.Items))
-	for _, it := range c.Items {
-		out = append(out, generated.CouponItem{ProductId: it.ProductID, Quantity: it.Quantity})
+func toAPICouponItems(products []*ent.CouponProduct) []generated.CouponItem {
+	out := make([]generated.CouponItem, 0, len(products))
+	for _, p := range products {
+		out = append(out, generated.CouponItem{ProductId: p.ProductID, Quantity: p.Units})
 	}
 	return out
 }
 
-func toAPICouponAdmin(c *ent.Coupon) generated.CouponAdmin {
+func toAPICouponAdmin(v *service.CouponView) generated.CouponAdmin {
+	c := v.Coupon
 	return generated.CouponAdmin{
 		Id:        c.ID,
-		Source:    c.Source,
+		Issuer:    c.Issuer,
 		Reference: c.Reference,
-		Status:    generated.CouponStatus(c.Status),
+		Status:    generated.CouponStatus(v.Status),
 		Label:     c.Label,
-		Items:     toAPICouponItems(c),
-		OrderId:   c.OrderID,
+		Percent:   c.Percent,
+		Items:     toAPICouponItems(v.Products),
+		Uses:      v.Uses,
+		MaxUses:   c.MaxUses,
 		ExpiresAt: c.ExpiresAt,
 		CreatedAt: c.CreatedAt,
 	}

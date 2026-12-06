@@ -18,28 +18,23 @@ type BookingRepository interface {
 	GetByOrderID(ctx context.Context, orderID string) (*ent.Club100Booking, error)
 	// LockByOrderID takes the row lock for the request transaction.
 	LockByOrderID(ctx context.Context, orderID string) (*ent.Club100Booking, error)
-	Create(ctx context.Context, b NewBooking) (*ent.Club100Booking, error)
+	// Create writes a booking; released bookings are sent back right away.
+	Create(ctx context.Context, orderID string, state club100booking.State) (*ent.Club100Booking, error)
+	MarkBooked(ctx context.Context, id, redemptionID, couponID string) error
 	SetState(ctx context.Context, id string, state club100booking.State) error
-	SetRefunds(ctx context.Context, id string, products []schemaProduct, state club100booking.State) error
-	RefundSent(ctx context.Context, ids []string) error
+	// Release gives the whole order back to the club, unless it already is.
+	Release(ctx context.Context, id string) error
+	// RefundChanged queues the current refund totals for the club.
+	RefundChanged(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string) error
+	// RefundSent clears what was sent, unless the booking changed since it was read.
+	RefundSent(ctx context.Context, sent []*ent.Club100Booking) error
 	RefundFailed(ctx context.Context, ids []string, next time.Time) error
 
 	// The background job enumerates across tenants on the privileged client.
-	ListStaleBooked(ctx context.Context, privileged *ent.Client, cutoff time.Time, limit int) ([]TenantRow, error)
+	ListStale(ctx context.Context, privileged *ent.Client, cutoff time.Time, limit int) ([]TenantRow, error)
 	ListDueRefunds(ctx context.Context, privileged *ent.Client, now time.Time, limit int) ([]TenantRow, error)
 	ListDueRefundsForTenant(ctx context.Context, now time.Time, limit int) ([]*ent.Club100Booking, error)
-}
-
-type NewBooking struct {
-	OrderID      string
-	MemberID     string
-	MemberName   string
-	RedemptionID string
-	Products     []schemaProduct
-	State        club100booking.State
-	// RefundPending sends the whole order back right away: the club may have
-	// saved a booking it never confirmed.
-	RefundPending bool
 }
 
 type TenantRow struct {
@@ -82,71 +77,82 @@ func (r *bookingRepo) GetByOrderID(ctx context.Context, orderID string) (*ent.Cl
 }
 
 func (r *bookingRepo) LockByOrderID(ctx context.Context, orderID string) (*ent.Club100Booking, error) {
-	ids, err := r.lockIDs(ctx, nil, club100booking.OrderIDEQ(orderID))
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	return r.GetByID(ctx, ids[0])
-}
-
-// lockIDs takes FOR UPDATE row locks in the request tx and returns the ids.
-func (r *bookingRepo) lockIDs(ctx context.Context, opts []sql.LockOption, where ...predicateBooking) ([]string, error) {
 	var rows []struct {
 		ID string `json:"id"`
 	}
 	err := r.ec(ctx).Club100Booking.Query().
-		Where(where...).
+		Where(club100booking.OrderIDEQ(orderID)).
 		Modify(func(s *sql.Selector) {
-			s.Select(s.C(club100booking.FieldID)).ForUpdate(opts...)
+			s.Select(s.C(club100booking.FieldID)).ForUpdate()
 		}).
 		Scan(ctx, &rows)
 	if err != nil {
 		return nil, repository.TranslateError(err)
 	}
-	ids := make([]string, len(rows))
-	for i, row := range rows {
-		ids[i] = row.ID
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	return ids, nil
+	return r.GetByID(ctx, rows[0].ID)
 }
 
-func (r *bookingRepo) Create(ctx context.Context, b NewBooking) (*ent.Club100Booking, error) {
-	q := r.ec(ctx).Club100Booking.Create().
-		SetOrderID(b.OrderID).
-		SetMemberID(b.MemberID).
-		SetMemberName(b.MemberName).
-		SetRedemptionID(b.RedemptionID).
-		SetProducts(b.Products).
-		SetState(b.State).
-		SetRefundPending(b.RefundPending)
-	row, err := q.Save(ctx)
+func (r *bookingRepo) Create(ctx context.Context, orderID string, state club100booking.State) (*ent.Club100Booking, error) {
+	row, err := r.ec(ctx).Club100Booking.Create().
+		SetOrderID(orderID).
+		SetState(state).
+		SetRefundPending(state == club100booking.StateReleased).
+		Save(ctx)
 	if err != nil {
 		return nil, repository.TranslateError(err)
 	}
 	return row, nil
 }
 
+func (r *bookingRepo) MarkBooked(ctx context.Context, id, redemptionID, couponID string) error {
+	return repository.TranslateError(r.ec(ctx).Club100Booking.UpdateOneID(id).
+		SetState(club100booking.StateBooked).
+		SetRedemptionID(redemptionID).
+		SetCouponID(couponID).
+		Exec(ctx))
+}
+
 func (r *bookingRepo) SetState(ctx context.Context, id string, state club100booking.State) error {
 	return repository.TranslateError(r.ec(ctx).Club100Booking.UpdateOneID(id).SetState(state).Exec(ctx))
 }
 
-func (r *bookingRepo) SetRefunds(ctx context.Context, id string, products []schemaProduct, state club100booking.State) error {
-	return repository.TranslateError(r.ec(ctx).Club100Booking.UpdateOneID(id).
-		SetProducts(products).
-		SetState(state).
+func (r *bookingRepo) Release(ctx context.Context, id string) error {
+	return repository.TranslateError(r.ec(ctx).Club100Booking.Update().
+		Where(club100booking.IDEQ(id), club100booking.StateNEQ(club100booking.StateReleased)).
+		SetState(club100booking.StateReleased).
 		SetRefundPending(true).
 		SetRefundAttempts(0).
 		ClearRefundNextAt().
 		Exec(ctx))
 }
 
-func (r *bookingRepo) RefundSent(ctx context.Context, ids []string) error {
-	return repository.TranslateError(r.ec(ctx).Club100Booking.Update().
-		Where(club100booking.IDIn(ids...)).
-		SetRefundPending(false).
+func (r *bookingRepo) RefundChanged(ctx context.Context, id string) error {
+	return repository.TranslateError(r.ec(ctx).Club100Booking.UpdateOneID(id).
+		SetRefundPending(true).
 		SetRefundAttempts(0).
 		ClearRefundNextAt().
 		Exec(ctx))
+}
+
+func (r *bookingRepo) Delete(ctx context.Context, id string) error {
+	return repository.TranslateError(r.ec(ctx).Club100Booking.DeleteOneID(id).Exec(ctx))
+}
+
+func (r *bookingRepo) RefundSent(ctx context.Context, sent []*ent.Club100Booking) error {
+	for _, b := range sent {
+		if err := r.ec(ctx).Club100Booking.Update().
+			Where(club100booking.IDEQ(b.ID), club100booking.UpdatedAtEQ(b.UpdatedAt)).
+			SetRefundPending(false).
+			SetRefundAttempts(0).
+			ClearRefundNextAt().
+			Exec(ctx); err != nil {
+			return repository.TranslateError(err)
+		}
+	}
+	return nil
 }
 
 func (r *bookingRepo) RefundFailed(ctx context.Context, ids []string, next time.Time) error {
@@ -157,9 +163,12 @@ func (r *bookingRepo) RefundFailed(ctx context.Context, ids []string, next time.
 		Exec(ctx))
 }
 
-func (r *bookingRepo) ListStaleBooked(ctx context.Context, privileged *ent.Client, cutoff time.Time, limit int) ([]TenantRow, error) {
+func (r *bookingRepo) ListStale(ctx context.Context, privileged *ent.Client, cutoff time.Time, limit int) ([]TenantRow, error) {
 	return scanTenantRows(ctx, privileged.Club100Booking.Query().
-		Where(club100booking.StateEQ(club100booking.StateBooked), club100booking.CreatedAtLT(cutoff)).
+		Where(
+			club100booking.StateIn(club100booking.StateBooking, club100booking.StateBooked),
+			club100booking.CreatedAtLT(cutoff),
+		).
 		Limit(limit))
 }
 
@@ -170,17 +179,10 @@ func (r *bookingRepo) ListDueRefunds(ctx context.Context, privileged *ent.Client
 }
 
 func (r *bookingRepo) ListDueRefundsForTenant(ctx context.Context, now time.Time, limit int) ([]*ent.Club100Booking, error) {
-	// Another pod sending the same refunds skips the rows locked here.
-	ids, err := r.lockIDs(ctx, []sql.LockOption{sql.WithLockAction(sql.SkipLocked)}, dueRefund(now)...)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	if len(ids) > limit {
-		ids = ids[:limit]
-	}
 	rows, err := r.ec(ctx).Club100Booking.Query().
-		Where(club100booking.IDIn(ids...)).
+		Where(dueRefund(now)...).
 		Order(ent.Asc(club100booking.FieldUpdatedAt)).
+		Limit(limit).
 		All(ctx)
 	if err != nil {
 		return nil, repository.TranslateError(err)

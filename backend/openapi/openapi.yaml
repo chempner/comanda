@@ -228,6 +228,12 @@ paths:
     $ref: "paths/plugins.yaml#/tenant-collection"
   /platform/tenants/{tenantId}/plugins/{key}:
     $ref: "paths/plugins.yaml#/tenant-item"
+  /platform/tenants/{tenantId}/plugins/{key}/connection-test:
+    $ref: "paths/plugins.yaml#/tenant-plugin-connection-test"
+  /platform/tenants/{tenantId}/integration-keys:
+    $ref: "paths/integration-keys.yaml#/collection"
+  /platform/tenants/{tenantId}/integration-keys/{keyId}/revoke:
+    $ref: "paths/integration-keys.yaml#/revoke"
 
   /platform/qa/runs:
     $ref: "paths/platform-qa.yaml#/collection"
@@ -364,10 +370,10 @@ components:
       type: http
       scheme: bearer
       description: Device binding token (POS or Station)
-    couponKey:
+    integrationKey:
       type: http
       scheme: bearer
-      description: Key Comanda created for a plugin's system to create coupons
+      description: Integration key (`cmda_…`) a platform admin created for an outside system. Scoped, for one tenant.
     internalAuth:
       type: http
       scheme: bearer

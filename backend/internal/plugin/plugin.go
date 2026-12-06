@@ -51,18 +51,34 @@ type RefundedOrder struct {
 	RefundedUnits map[string]int
 }
 
-// CouponIssuer marks a plugin whose system may create shop coupons with
-// POST /v1/coupons. Its key's SHA-256 (hex) is the plugin secret
-// "couponKeyHash"; the plugin becomes the coupon's source.
-type CouponIssuer interface {
-	IssuesCoupons()
+// CouponBooker is a plugin whose outside system issues coupons and has to
+// agree each time an order uses one: a shop order placed with the coupon's link.
+// units are the units per product the coupon will discount on the order. An
+// error refuses the order; a *RefusalError carries what to tell the guest.
+type CouponBooker interface {
+	BookCouponOrder(ctx context.Context, c *ent.Coupon, order *ent.Order, units map[string]int) error
 }
 
-// CouponHook is told about every change of a coupon it created: redeemed,
-// refunded, expired or cancelled. A core job calls it until it returns nil,
-// with growing pauses; an error wrapping ErrStopRetry ends the retries.
-type CouponHook interface {
-	OnCouponChanged(ctx context.Context, c *ent.Coupon) error
+// RefusalError is a plugin's reason not to let something go ahead, answered
+// to the caller as Status with Code.
+type RefusalError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *RefusalError) Error() string { return "plugin: refused: " + e.Code }
+
+// ConnectionTester calls the plugin's outside system once with the stored
+// settings, for the platform admin. It changes nothing there.
+type ConnectionTester interface {
+	TestConnection(ctx context.Context) ConnectionTestResult
+}
+
+type ConnectionTestResult struct {
+	// Result is ok, wrong_key, unreachable, unexpected or not_configured.
+	Result  string
+	Message string
 }
 
 type Starter interface {

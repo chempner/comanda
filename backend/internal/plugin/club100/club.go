@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/config"
 	"backend/internal/id"
 
 	"go.uber.org/zap"
@@ -30,6 +31,16 @@ var (
 	// or 401). Sending it again will not help.
 	ErrClubRejected = errors.New("club100: club system rejected the request")
 )
+
+// rejectedError is a 400 or 401 from the club: sending it again won't help.
+type rejectedError struct {
+	Status int
+}
+
+func (e *rejectedError) Error() string {
+	return fmt.Sprintf("%v: status %d", ErrClubRejected, e.Status)
+}
+func (e *rejectedError) Is(target error) bool { return target == ErrClubRejected }
 
 // Decline is a "no" from the club: the member is unknown or not valid right
 // now, or nothing in the basket can be redeemed.
@@ -99,37 +110,24 @@ type RefundResult struct {
 	Status  string `json:"status"`
 }
 
-// CouponState is a coupon's whole current state, never just the change.
-type CouponState struct {
-	CouponID  string          `json:"coupon_id"`
-	Reference string          `json:"reference"`
-	Status    string          `json:"status"`
-	OrderID   string          `json:"order_id,omitempty"`
-	Products  []CouponProduct `json:"products"`
-	Version   int             `json:"version"`
-	ChangedAt time.Time       `json:"changed_at"`
-}
-
-type CouponProduct struct {
-	ProductID        string `json:"product_id"`
-	Quantity         int    `json:"quantity"`
-	RefundedQuantity int    `json:"refunded_quantity"`
-}
-
 type Club interface {
 	Redeemable(ctx context.Context, cfg Credentials, memberID string, basket []ProductQuantity) (Redeemable, error)
-	Redeem(ctx context.Context, cfg Credentials, orderID, memberID string, products []ProductQuantity) (Redemption, error)
+	// Redeem books the products for an order. couponReference names the
+	// club's coupon for a shop order, and is empty at the POS.
+	Redeem(ctx context.Context, cfg Credentials, orderID, memberID, couponReference string, products []ProductQuantity) (Redemption, error)
 	Refunds(ctx context.Context, cfg Credentials, orders []OrderRefund) ([]RefundResult, error)
-	CouponChanged(ctx context.Context, cfg Credentials, state CouponState) error
 }
 
 type httpClub struct {
 	client *http.Client
 	logger *zap.Logger
+	// allowLoopback lets a developer point the plugin at a club running on
+	// localhost; elsewhere it would let the backend call its own pod.
+	allowLoopback bool
 }
 
-func NewClub(logger *zap.Logger) Club {
-	return &httpClub{client: &http.Client{}, logger: logger}
+func NewClub(logger *zap.Logger, cfg config.Config) Club {
+	return &httpClub{client: &http.Client{}, logger: logger, allowLoopback: cfg.App.AppEnv == "dev"}
 }
 
 func (c *httpClub) Redeemable(ctx context.Context, cfg Credentials, memberID string, basket []ProductQuantity) (Redeemable, error) {
@@ -139,12 +137,18 @@ func (c *httpClub) Redeemable(ctx context.Context, cfg Credentials, memberID str
 }
 
 // Redeem asks once more right away when the first try gets no answer or a 5xx:
-// the order id makes the booking idempotent on the club's side.
-func (c *httpClub) Redeem(ctx context.Context, cfg Credentials, orderID, memberID string, products []ProductQuantity) (Redemption, error) {
+// the order id makes the booking idempotent on the club's side. Both tries
+// share one budget, so the member never waits longer than tillTimeout.
+func (c *httpClub) Redeem(ctx context.Context, cfg Credentials, orderID, memberID, couponReference string, products []ProductQuantity) (Redemption, error) {
 	body := map[string]any{"order_id": orderID, "member_id": memberID, "products": products}
+	if couponReference != "" {
+		body["coupon_reference"] = couponReference
+	}
+	ctx, cancel := context.WithTimeout(ctx, tillTimeout)
+	defer cancel()
 	var out Redemption
 	err := c.call(ctx, cfg, http.MethodPost, "redeem", body, tillTimeout, &out)
-	if errors.Is(err, ErrClubUnavailable) && cfg.configured() {
+	if errors.Is(err, ErrClubUnavailable) && cfg.configured() && ctx.Err() == nil {
 		err = c.call(ctx, cfg, http.MethodPost, "redeem", body, tillTimeout, &out)
 	}
 	return out, err
@@ -158,18 +162,11 @@ func (c *httpClub) Refunds(ctx context.Context, cfg Credentials, orders []OrderR
 	return out.Results, err
 }
 
-func (c *httpClub) CouponChanged(ctx context.Context, cfg Credentials, state CouponState) error {
-	var out struct {
-		Result string `json:"result"`
-	}
-	return c.call(ctx, cfg, http.MethodPut, "coupons/"+url.PathEscape(state.CouponID), state, backgroundTimeout, &out)
-}
-
 func (c *httpClub) call(ctx context.Context, cfg Credentials, method, path string, payload any, timeout time.Duration, out any) error {
 	if !cfg.configured() {
 		return fmt.Errorf("%w: not configured", ErrClubUnavailable)
 	}
-	endpoint, err := endpointURL(cfg.BaseURL, path)
+	endpoint, err := endpointURL(cfg.BaseURL, path, c.allowLoopback)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrClubUnavailable, err)
 	}
@@ -201,14 +198,14 @@ func (c *httpClub) call(ctx context.Context, cfg Credentials, method, path strin
 		return fmt.Errorf("%w: read response: %v", ErrClubUnavailable, err)
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
 		if err := json.Unmarshal(raw, out); err != nil {
 			c.logger.Warn("club100 sent an unreadable answer", zap.String("call", path), zap.String("requestId", requestID), zap.Error(err))
 			return fmt.Errorf("%w: decode response: %v", ErrClubUnavailable, err)
 		}
 		return nil
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnprocessableEntity:
+	case http.StatusNotFound, http.StatusUnprocessableEntity:
 		var e struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -219,9 +216,9 @@ func (c *httpClub) call(ctx context.Context, cfg Credentials, method, path strin
 		}
 		c.logger.Warn("club100 declined with an unknown code", zap.String("call", path), zap.String("requestId", requestID), zap.Int("status", resp.StatusCode))
 		return fmt.Errorf("%w: status %d", ErrClubUnavailable, resp.StatusCode)
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
+	case http.StatusBadRequest, http.StatusUnauthorized:
 		c.logger.Error("club100 rejected the request", zap.String("call", path), zap.String("requestId", requestID), zap.Int("status", resp.StatusCode))
-		return fmt.Errorf("%w: status %d", ErrClubRejected, resp.StatusCode)
+		return &rejectedError{Status: resp.StatusCode}
 	default:
 		c.logger.Warn("club100 returned an error", zap.String("call", path), zap.String("requestId", requestID), zap.Int("status", resp.StatusCode))
 		return fmt.Errorf("%w: status %d", ErrClubUnavailable, resp.StatusCode)
@@ -229,8 +226,8 @@ func (c *httpClub) call(ctx context.Context, cfg Credentials, method, path strin
 }
 
 // endpointURL joins the configured base with a path. Only https is allowed (a
-// member's QR code travels in the body), except on localhost for development.
-func endpointURL(base, path string) (string, error) {
+// member's QR code travels in the body), except on localhost in development.
+func endpointURL(base, path string, allowLoopback bool) (string, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil {
 		return "", fmt.Errorf("invalid base url")
@@ -238,7 +235,10 @@ func endpointURL(base, path string) (string, error) {
 	if u.Host == "" {
 		return "", fmt.Errorf("base url without a host")
 	}
-	if u.Scheme != "https" && !isLoopback(u.Hostname()) {
+	switch {
+	case isLoopback(u.Hostname()) && !allowLoopback:
+		return "", fmt.Errorf("base url must not point at localhost")
+	case u.Scheme != "https" && !isLoopback(u.Hostname()):
 		return "", fmt.Errorf("base url must be https")
 	}
 	u.Path = u.Path + "/comanda/" + path

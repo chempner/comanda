@@ -21,8 +21,8 @@ func clubServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request
 		handle(w, r, body)
 	}))
 	t.Cleanup(srv.Close)
-	// httptest listens on 127.0.0.1, which the client allows without https.
-	return NewClub(zap.NewNop()), Credentials{BaseURL: srv.URL + "/club/", APIKey: "secret"}
+	// httptest listens on 127.0.0.1, which only a development backend may call.
+	return &httpClub{client: &http.Client{}, logger: zap.NewNop(), allowLoopback: true}, Credentials{BaseURL: srv.URL + "/club/", APIKey: "secret"}
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
@@ -69,10 +69,20 @@ func TestClubRedeemTriesOnceMoreAfterAServerError(t *testing.T) {
 		}
 		reply(w, http.StatusOK, map[string]any{"redemption_id": "red_9", "order_id": "ord1"})
 	})
-	res, err := club.Redeem(context.Background(), cfg, "ord1", "qr", burgers(1))
+	res, err := club.Redeem(context.Background(), cfg, "ord1", "qr", "", burgers(1))
 	require.NoError(t, err)
 	require.Equal(t, "red_9", res.RedemptionID)
 	require.Equal(t, 2, calls)
+}
+
+func TestClubRedeemNamesTheCouponOfAShopOrder(t *testing.T) {
+	club, cfg := clubServer(t, func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		require.Equal(t, "hold-1", body["coupon_reference"])
+		require.Equal(t, "member-1", body["member_id"])
+		reply(w, http.StatusCreated, map[string]any{"redemption_id": "red_1", "order_id": "ord1"})
+	})
+	_, err := club.Redeem(context.Background(), cfg, "ord1", "member-1", "hold-1", burgers(1))
+	require.NoError(t, err)
 }
 
 func TestClubRejectionIsNotRetried(t *testing.T) {
@@ -81,7 +91,7 @@ func TestClubRejectionIsNotRetried(t *testing.T) {
 		calls++
 		reply(w, http.StatusUnauthorized, map[string]any{"code": "unauthorized", "message": "wrong key"})
 	})
-	_, err := club.Redeem(context.Background(), cfg, "ord1", "qr", burgers(1))
+	_, err := club.Redeem(context.Background(), cfg, "ord1", "qr", "", burgers(1))
 	require.ErrorIs(t, err, ErrClubRejected)
 	require.Equal(t, 1, calls)
 }
@@ -106,26 +116,17 @@ func TestClubRefundsSendsWholeOrdersWithoutProducts(t *testing.T) {
 }
 
 func TestClubNeedsHTTPSAwayFromLocalhost(t *testing.T) {
-	_, err := endpointURL("http://club.example.ch", "redeem")
+	_, err := endpointURL("http://club.example.ch", "redeem", false)
 	require.Error(t, err)
-	u, err := endpointURL("https://club.example.ch/apps/100er-club/", "redeem")
+	u, err := endpointURL("https://club.example.ch/apps/100er-club/", "redeem", false)
 	require.NoError(t, err)
 	require.Equal(t, "https://club.example.ch/apps/100er-club/comanda/redeem", u)
 }
 
-func TestClubCouponChangedSendsTheWholeState(t *testing.T) {
-	club, cfg := clubServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
-		require.Equal(t, http.MethodPut, r.Method)
-		require.Equal(t, "/club/comanda/coupons/c7Hq2mPx9sKd", r.URL.Path)
-		require.Equal(t, "redeemed", body["status"])
-		require.Equal(t, "ord1", body["order_id"])
-		require.Equal(t, float64(2), body["version"])
-		require.Len(t, body["products"], 1)
-		reply(w, http.StatusOK, map[string]any{"result": "updated"})
-	})
-	err := club.CouponChanged(context.Background(), cfg, CouponState{
-		CouponID: "c7Hq2mPx9sKd", Reference: "ref", Status: "redeemed", OrderID: "ord1", Version: 2,
-		Products: []CouponProduct{{ProductID: "burger", Quantity: 1}},
-	})
+func TestClubCallsLocalhostOnlyInDevelopment(t *testing.T) {
+	_, err := endpointURL("http://localhost:8090", "redeem", false)
+	require.Error(t, err)
+	u, err := endpointURL("http://localhost:8090", "redeem", true)
 	require.NoError(t, err)
+	require.Equal(t, "http://localhost:8090/comanda/redeem", u)
 }

@@ -6,16 +6,15 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema"
+	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 )
 
-// Coupon makes a set of products free in one shop order. Its link opens the
-// shop with them in the basket; the server prices them at 0 when the order is
-// placed. Whoever created it (a plugin, by its source key) hears about every
-// change: redeemed, refunded, expired or cancelled.
-// No foreign key to the order: an unpaid order is deleted, which frees the
-// coupon again.
+// Coupon takes a percentage off an order, or off some units of chosen products.
+// Every discount on an order line points to the coupon it came from: one an
+// admin made, one a plugin's system created for a shop link, or one a plugin
+// created while booking a POS order.
 type Coupon struct {
 	ent.Schema
 }
@@ -35,42 +34,35 @@ func (Coupon) Mixin() []ent.Mixin {
 func (Coupon) Fields() []ent.Field {
 	return []ent.Field{
 		nanoidPK(),
-		// The plugin that created the coupon; it is told about every change.
-		field.String("source").MaxLen(40).NotEmpty().Immutable(),
-		// The creator's own id for the coupon: the same reference twice is one coupon.
-		field.String("reference").MaxLen(100).NotEmpty().Immutable(),
-		field.String("label").MaxLen(60).NotEmpty().Immutable(),
-		// The secret in the coupon's link. Whoever has it gets the products.
-		field.String("code").MaxLen(40).NotEmpty().Immutable().Sensitive(),
-		field.JSON("items", []CouponItem{}),
-		field.Enum("status").Values("open", "redeemed", "expired", "cancelled").Default("open"),
-		// The order holding the coupon: pending while the guest pays, then paid.
-		field.String("order_id").MaxLen(12).Optional().Nillable(),
-		field.Time("expires_at"),
-		field.Int("version").Default(1),
-		// Set when the creator has not confirmed the current version yet.
-		field.Bool("notify_pending").Default(false),
-		field.Int("notify_attempts").Default(0),
-		field.Time("notify_next_at").Optional().Nillable(),
-		field.Time("changed_at").Default(time.Now),
+		// The secret in a shop link. Whoever has it gets the discount.
+		field.String("code").MaxLen(40).Optional().Nillable().Immutable().Sensitive(),
+		field.String("label").MaxLen(60).NotEmpty(),
+		field.Enum("scope").Values("order", "items").Default("items").Immutable(),
+		field.Int("percent").Range(1, 100).Immutable(),
+		// Nil means unlimited.
+		field.Int("max_uses").Optional().Nillable().Positive(),
+		field.Time("expires_at").Optional().Nillable(),
+		field.Time("cancelled_at").Optional().Nillable(),
+		// The plugin that issued the coupon, its own id for it, and the member
+		// it's for; the plugin gets them back when an order uses the coupon.
+		field.String("issuer").MaxLen(40).Optional().Nillable().Immutable(),
+		field.String("reference").MaxLen(100).Optional().Nillable().Immutable(),
+		field.String("member_id").MaxLen(64).Optional().Nillable().Immutable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
 	}
 }
 
-func (Coupon) Indexes() []ent.Index {
-	return []ent.Index{
-		index.Fields("tenant_id", "source", "reference").Unique(),
-		index.Fields("code").Unique(),
-		index.Fields("status", "expires_at"),
-		index.Fields("notify_pending", "notify_next_at"),
+func (Coupon) Edges() []ent.Edge {
+	return []ent.Edge{
+		edge.To("products", CouponProduct.Type),
+		edge.To("uses", CouponUse.Type),
 	}
 }
 
-// CouponItem is one free product of a coupon. RefundedQuantity is the total
-// of its free units refunded so far.
-type CouponItem struct {
-	ProductID        string `json:"productId"`
-	Quantity         int    `json:"quantity"`
-	RefundedQuantity int    `json:"refundedQuantity"`
+func (Coupon) Indexes() []ent.Index {
+	return []ent.Index{
+		index.Fields("code").Unique(),
+		index.Fields("tenant_id", "issuer", "reference").Unique(),
+	}
 }

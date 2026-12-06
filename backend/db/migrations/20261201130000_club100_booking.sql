@@ -1,13 +1,11 @@
-CREATE TYPE club100_booking_state AS ENUM ('booked', 'paid', 'released');
+CREATE TYPE club100_booking_state AS ENUM ('booking', 'booked', 'paid', 'released');
 
 CREATE TABLE club100_booking (
     id VARCHAR(12) PRIMARY KEY,
     tenant_id VARCHAR(12) NOT NULL REFERENCES tenant (id),
-    order_id VARCHAR(32) NOT NULL,
-    member_id VARCHAR(512) NOT NULL,
-    member_name VARCHAR(200) NOT NULL DEFAULT '',
+    order_id VARCHAR(12) NOT NULL,
+    coupon_id VARCHAR(12) REFERENCES coupon (id),
     redemption_id VARCHAR(128) NOT NULL DEFAULT '',
-    products JSONB NOT NULL,
     state club100_booking_state NOT NULL,
     refund_pending BOOLEAN NOT NULL DEFAULT FALSE,
     refund_attempts INTEGER NOT NULL DEFAULT 0,
