@@ -256,7 +256,9 @@ jobs:
           files: ${{ needs.changes.outputs.new-migrations }}
           config: .squawk.toml
           pg-version: "17"
-          fail-on-violations: "true"
+          # squawk already exits non-zero on violations; --fail-on-violations only
+          # belongs to its upload-to-github mode, and squawk 2.73+ rejects it here.
+          version: "2.75.0"
           upload-to-github: "false"
 
   docs:
